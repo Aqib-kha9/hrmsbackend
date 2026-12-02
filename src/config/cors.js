@@ -27,8 +27,10 @@ const corsOptions = {
     const isVercel = /^https:\/\/[a-zA-Z0-9-]+\.vercel\.app$/.test(origin);
     // Always allow any *.github.io subdomain (GitHub Pages)
     const isGithub = /^https:\/\/[a-zA-Z0-9-_]+\.github\.io$/.test(origin);
+    // Always allow official Apaar domains and subdomains
+    const isApaarDomain = /^https:\/\/([a-zA-Z0-9-]+\.)?(apaarpulse|apaarlogistics)\.(com|in)$/.test(origin);
 
-    if (isLocalhost || isRender || isVercel || isGithub || allowedOrigins.includes(origin)) {
+    if (isLocalhost || isRender || isVercel || isGithub || isApaarDomain || allowedOrigins.includes(origin)) {
       callback(null, true);
     } else {
       callback(new Error(`CORS: origin '${origin}' not allowed`));
