@@ -7,8 +7,8 @@ const env = {
   NODE_ENV: (process.env.NODE_ENV && process.env.NODE_ENV.trim()) || 'development',
   PORT: parseInt(process.env.PORT) || 5000,
   API_PREFIX: process.env.API_PREFIX || '/api/v1',
-  APP_URL: process.env.APP_URL || process.env.FRONTEND_URL || 'https://hrms-pearl-tau.vercel.app',
-  FRONTEND_URL: process.env.FRONTEND_URL || process.env.APP_URL || 'https://hrms-pearl-tau.vercel.app',
+  APP_URL: (process.env.APP_URL || process.env.FRONTEND_URL || 'https://apaarlogistics.vercel.app').replace(/\/+$/, ''),
+  FRONTEND_URL: (process.env.FRONTEND_URL || process.env.APP_URL || 'https://apaarlogistics.vercel.app').replace(/\/+$/, ''),
   BACKEND_URL: process.env.BACKEND_URL || `http://localhost:${parseInt(process.env.PORT) || 5000}`,
 
   // Database
