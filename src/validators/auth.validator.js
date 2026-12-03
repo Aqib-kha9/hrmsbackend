@@ -71,10 +71,9 @@ const registerSchema = Joi.object({
   lic_details: Joi.string().max(100).optional().allow(null, ''),
   uan: Joi.string()
     .pattern(/^\d{12}$/)
-    .required()
+    .optional()
+    .allow(null, '')
     .messages({
-      'any.required': 'UAN (Universal Account Number) is required',
-      'string.empty': 'UAN (Universal Account Number) cannot be empty',
       'string.pattern.base': 'UAN must be exactly 12 digits (e.g. 101234567890)',
     }),
 
