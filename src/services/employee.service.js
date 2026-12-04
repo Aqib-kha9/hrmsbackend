@@ -103,6 +103,38 @@ class EmployeeService {
     delete updateData.refresh_token;
     delete updateData.role; // Role changes through separate endpoint
 
+    // Validate and allow updating email with uniqueness check
+    if (updateData.email && updateData.email.trim().toLowerCase() !== (employee.email || '').toLowerCase()) {
+      const newEmail = updateData.email.trim().toLowerCase();
+      const existingEmail = await Employee.findOne({
+        where: {
+          email: newEmail,
+          id: { [Op.ne]: employeeId },
+        },
+      });
+      if (existingEmail) {
+        throw new AppError(`Email "${newEmail}" is already in use by another employee (${existingEmail.name}).`, 409);
+      }
+      updateData.email = newEmail;
+    } else {
+      delete updateData.email;
+    }
+
+    // Normalize empty strings to null on nullable columns
+    const nullableFields = [
+      'father_or_husband_name', 'pan_number', 'aadhaar_number', 'uan',
+      'pf_number', 'esic_number', 'lic_details', 'hr_manager',
+      'date_of_birth', 'date_of_joining', 'pf_employment_date',
+      'bank_name', 'bank_account_number', 'ifsc_code',
+      'emergency_contact_name', 'emergency_contact_phone', 'emergency_contact_relation',
+    ];
+    for (const field of nullableFields) {
+      if (updateData[field] === '') updateData[field] = null;
+    }
+    if (typeof updateData.pan_number === 'string') {
+      updateData.pan_number = updateData.pan_number.trim().toUpperCase() || null;
+    }
+
     // Validate and allow updating emp_code with strict uniqueness check (Req 2.2)
     if (updateData.emp_code && updateData.emp_code.trim().toUpperCase() !== employee.emp_code) {
       const newCode = updateData.emp_code.trim().toUpperCase();
