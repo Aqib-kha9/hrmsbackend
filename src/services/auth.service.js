@@ -241,7 +241,7 @@ class AuthService {
       }
     }
 
-    const plainPassword = employeeData.password || 'Welcome@123';
+    const plainPassword = employeeData.password || 'Password@123';
     const hashedPassword = await bcrypt.hash(plainPassword, 12);
     const sendOfferLetter = employeeData.send_offer_letter === true; // default false
 

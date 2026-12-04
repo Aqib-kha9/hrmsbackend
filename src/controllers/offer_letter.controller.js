@@ -45,13 +45,13 @@ class OfferLetterController {
   /**
    * POST /api/v1/letters/offer-letter/:employeeId/send
    * Generate, save, and email the offer letter to the employee.
-   * Body: { password?: string } — plain password for the welcome email (defaults to "Welcome@123").
+   * Body: { password?: string } — plain password for the welcome email (defaults to "Password@123").
    */
   async sendOfferLetter(req, res, next) {
     try {
       const { employeeId } = req.params;
       const { password } = req.body;
-      const plainPassword = password || 'Welcome@123';
+      const plainPassword = password || 'Password@123';
       const issuedBy = req.employee ? req.employee.id : null;
 
       const employee = await Employee.findByPk(employeeId);

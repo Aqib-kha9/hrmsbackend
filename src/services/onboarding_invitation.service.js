@@ -331,7 +331,7 @@ class OnboardingInvitationService {
       name: overrides.name || data.name || invite.candidate_name,
       email: overrides.email || invite.email,
       phone: overrides.phone || data.phone || invite.phone,
-      password: data.password || 'Welcome@123',
+      password: data.password || 'Password@123',
       date_of_birth: overrides.date_of_birth || data.date_of_birth || null,
       gender: overrides.gender || data.gender || 'male',
       marital_status: overrides.marital_status || data.marital_status || 'unmarried',
