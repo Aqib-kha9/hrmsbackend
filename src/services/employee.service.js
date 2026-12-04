@@ -360,16 +360,16 @@ class EmployeeService {
 
     const structures = await SalaryStructure.findAll({
       where: { employee_id: employeeId },
-      order: [['effective_from', 'DESC']],
+      order: [['effective_from', 'DESC'], ['id', 'DESC']],
     });
 
     const revisions = await SalaryRevision.findAll({
       where: { employee_id: employeeId },
-      order: [['effective_date', 'DESC']],
+      order: [['effective_date', 'DESC'], ['id', 'DESC']],
     });
 
     return {
-      current: structures.length > 0 ? structures[0] : null,
+      current: structures.find((s) => s.effective_to == null) || structures[0] || null,
       history: structures,
       revisions,
     };
@@ -422,12 +422,16 @@ class EmployeeService {
 
     let newStructure;
     await sequelize.transaction(async (t) => {
-      // 1. Close current structure
-      const current = await SalaryStructure.findOne({
-        where: { employee_id: employeeId },
-        order: [['effective_from', 'DESC']],
+      // 1. Close current active structure (tie-break same-date rows by newest id)
+      const current = (await SalaryStructure.findOne({
+        where: { employee_id: employeeId, effective_to: null },
+        order: [['effective_from', 'DESC'], ['id', 'DESC']],
         transaction: t,
-      });
+      })) || (await SalaryStructure.findOne({
+        where: { employee_id: employeeId },
+        order: [['effective_from', 'DESC'], ['id', 'DESC']],
+        transaction: t,
+      }));
 
       if (current) {
         await current.update({ effective_to: effectiveFrom, updated_by: updatedBy }, { transaction: t });
