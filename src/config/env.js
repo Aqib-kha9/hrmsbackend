@@ -9,7 +9,7 @@ const env = {
   API_PREFIX: process.env.API_PREFIX || '/api/v1',
   APP_URL: (process.env.APP_URL || process.env.FRONTEND_URL || 'https://apaarlogistics.vercel.app').replace(/\/+$/, ''),
   FRONTEND_URL: (process.env.FRONTEND_URL || process.env.APP_URL || 'https://apaarlogistics.vercel.app').replace(/\/+$/, ''),
-  BACKEND_URL: process.env.BACKEND_URL || `http://localhost:${parseInt(process.env.PORT) || 5000}`,
+  BACKEND_URL: (process.env.BACKEND_URL || '').trim().replace(/\/+$/, ''),
 
   // Database
   DB_HOST: process.env.DB_HOST || 'localhost',

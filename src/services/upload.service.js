@@ -136,7 +136,7 @@ class UploadService {
     await fs.promises.writeFile(filePath, buffer);
 
     const relativeUrl = `/uploads/${folderPath}/${filename}`;
-    const fullUrl = `${env.BACKEND_URL || env.APP_URL}${relativeUrl}`;
+    const fullUrl = env.BACKEND_URL ? `${env.BACKEND_URL}${relativeUrl}` : relativeUrl;
 
     logger.info(`File uploaded locally to: ${filePath}`);
 
@@ -264,7 +264,7 @@ class UploadService {
       return cloudinary.url(publicIdOrUrl, { secure: true, ...options });
     }
 
-    return `${env.BACKEND_URL || env.APP_URL}${publicIdOrUrl}`;
+    return env.BACKEND_URL ? `${env.BACKEND_URL}${publicIdOrUrl}` : publicIdOrUrl;
   }
 }
 
