@@ -22,10 +22,13 @@ class OfferLetterController {
         return res.status(404).json({ success: false, message: 'Employee not found' });
       }
 
-      const salaryStructure = await SalaryStructure.findOne({
+      const salaryStructure = (await SalaryStructure.findOne({
+        where: { employee_id: employeeId, effective_to: null },
+        order: [['effective_from', 'DESC'], ['id', 'DESC']],
+      })) || (await SalaryStructure.findOne({
         where: { employee_id: employeeId },
-        order: [['effective_from', 'DESC']],
-      });
+        order: [['effective_from', 'DESC'], ['id', 'DESC']],
+      }));
       if (!salaryStructure) {
         return res.status(404).json({ success: false, message: 'Salary structure not found for this employee' });
       }
@@ -59,10 +62,13 @@ class OfferLetterController {
         return res.status(404).json({ success: false, message: 'Employee not found' });
       }
 
-      const salaryStructure = await SalaryStructure.findOne({
+      const salaryStructure = (await SalaryStructure.findOne({
+        where: { employee_id: employeeId, effective_to: null },
+        order: [['effective_from', 'DESC'], ['id', 'DESC']],
+      })) || (await SalaryStructure.findOne({
         where: { employee_id: employeeId },
-        order: [['effective_from', 'DESC']],
-      });
+        order: [['effective_from', 'DESC'], ['id', 'DESC']],
+      }));
       if (!salaryStructure) {
         return res.status(404).json({ success: false, message: 'Salary structure not found for this employee' });
       }

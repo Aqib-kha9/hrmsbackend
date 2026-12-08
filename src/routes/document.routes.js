@@ -19,11 +19,13 @@ const upload = multer({
       'image/png',
       'image/webp',
       'application/pdf',
+      'application/msword',
+      'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
     ];
     if (allowedMimes.includes(file.mimetype)) {
       cb(null, true);
     } else {
-      cb(new Error(`File type '${file.mimetype}' is not allowed. Accepted: JPEG, PNG, WebP, PDF`), false);
+      cb(new Error(`File type '${file.mimetype}' is not allowed. Accepted: JPEG, PNG, WebP, PDF, DOC, DOCX`), false);
     }
   },
 });

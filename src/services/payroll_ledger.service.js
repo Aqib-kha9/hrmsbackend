@@ -31,6 +31,17 @@ const emailService = require('./email.service');
  *   net = totalEarnings - deductions
  */
 class PayrollLedgerService {
+  _getActiveStructure(emp) {
+    const list = Array.isArray(emp?.salaryStructures) ? [...emp.salaryStructures] : [];
+    if (list.length === 0) return null;
+    list.sort((a, b) => {
+      const aTime = a.effective_from ? new Date(a.effective_from).getTime() : 0;
+      const bTime = b.effective_from ? new Date(b.effective_from).getTime() : 0;
+      if (bTime !== aTime) return bTime - aTime;
+      return (b.id || 0) - (a.id || 0);
+    });
+    return list.find((s) => s.effective_to == null) || list[0];
+  }
 
   /**
    * Compute the dynamic working days denominator for a given month/year.
@@ -306,7 +317,7 @@ class PayrollLedgerService {
       const syncedLoan = loanMap.get(emp.id);
       const loanDeduction = syncedLoan !== undefined ? syncedLoan : (Number(entry.loan_deduction) || 0);
 
-      const activeStructure = emp.salaryStructures?.find(s => s.status === 'active');
+      const activeStructure = this._getActiveStructure(emp);
       const ptApplicable = activeStructure ? (activeStructure.pt_applicable !== false) : true;
 
       const baseData = {
@@ -1432,10 +1443,13 @@ class PayrollLedgerService {
       const emp = entry.employee;
       if (!emp) continue;
 
-      const structure = await SalaryStructure.findOne({
+      const structure = (await SalaryStructure.findOne({
+        where: { employee_id: emp.id, effective_to: null },
+        order: [['effective_from', 'DESC'], ['id', 'DESC']],
+      })) || (await SalaryStructure.findOne({
         where: { employee_id: emp.id },
-        order: [['effective_from', 'DESC']],
-      });
+        order: [['effective_from', 'DESC'], ['id', 'DESC']],
+      }));
 
       const row = {
         fixed_gross: structure?.fixed_gross || emp.fixed_gross || 0,
@@ -1542,10 +1556,13 @@ class PayrollLedgerService {
 
     const emp = entry.employee;
     const cycle = entry.cycle;
-    const structure = await SalaryStructure.findOne({
+    const structure = (await SalaryStructure.findOne({
+      where: { employee_id: emp.id, effective_to: null },
+      order: [['effective_from', 'DESC'], ['id', 'DESC']],
+    })) || (await SalaryStructure.findOne({
       where: { employee_id: emp.id },
-      order: [['effective_from', 'DESC']]
-    });
+      order: [['effective_from', 'DESC'], ['id', 'DESC']],
+    }));
 
     // Resolve exact ledger calculation matching the Monthly Salary List & Configure Modal
     let calculatedRow = null;
@@ -1834,7 +1851,7 @@ class PayrollLedgerService {
           const emp = entry.employee;
           if (!emp || !matchesCompany(emp)) continue;
 
-          const activeStructure = emp.salaryStructures?.find(s => s.status === 'active');
+          const activeStructure = this._getActiveStructure(emp);
           const ptApplicable = activeStructure ? (activeStructure.pt_applicable !== false) : true;
           const calc = this._calculateRow({
             ...emp.toJSON(),
@@ -1882,7 +1899,7 @@ class PayrollLedgerService {
 
       let currentMonthlyCTC = 0;
       filteredActive.forEach(emp => {
-        const str = emp.salaryStructures?.find(s => s.status === 'active');
+        const str = this._getActiveStructure(emp);
         const gross = Number(str?.fixed_gross || emp.fixed_gross || 0);
         currentMonthlyCTC += (gross * 1.15);
       });
@@ -1995,7 +2012,7 @@ class PayrollLedgerService {
         const syncedLoan = loanMap.get(emp.id);
         const loanDeduction = syncedLoan !== undefined ? syncedLoan : (Number(entry.loan_deduction) || 0);
 
-        const activeStructure = emp.salaryStructures?.find(s => s.status === 'active');
+        const activeStructure = this._getActiveStructure(emp);
         const ptApplicable = activeStructure ? (activeStructure.pt_applicable !== false) : true;
 
         const baseData = {

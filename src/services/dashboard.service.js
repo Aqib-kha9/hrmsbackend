@@ -65,11 +65,14 @@ async function computeLivePayslip(employeeId, currentMonth, currentYear, monthly
   const emp = await Employee.findByPk(employeeId);
   if (!emp) return null;
 
-  // Fetch latest salary structure
-  const str = await SalaryStructure.findOne({
+  // Fetch active / latest salary structure
+  const str = (await SalaryStructure.findOne({
+    where: { employee_id: employeeId, effective_to: null },
+    order: [['effective_from', 'DESC'], ['id', 'DESC']],
+  })) || (await SalaryStructure.findOne({
     where: { employee_id: employeeId },
-    order: [['effective_from', 'DESC']],
-  });
+    order: [['effective_from', 'DESC'], ['id', 'DESC']],
+  }));
 
   const fixedGross = Number(str?.fixed_gross || emp.fixed_gross) || 0;
   const pfApplicable = str ? str.pf_applicable : (emp.pf_applicable || false);

@@ -470,10 +470,13 @@ class AuthService {
       try {
         // Re-fetch the employee instance to use in offer letter
         const employee = await Employee.findByPk(result.employee.id);
-        const salaryStructure = await SalaryStructure.findOne({
+        const salaryStructure = (await SalaryStructure.findOne({
+          where: { employee_id: result.employee.id, effective_to: null },
+          order: [['effective_from', 'DESC'], ['id', 'DESC']],
+        })) || (await SalaryStructure.findOne({
           where: { employee_id: result.employee.id },
-          order: [['effective_from', 'DESC']],
-        });
+          order: [['effective_from', 'DESC'], ['id', 'DESC']],
+        }));
 
         const { letter, emailResult } = await offerLetterService.issueAndSendOfferLetter(
           employee,

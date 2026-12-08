@@ -16,6 +16,17 @@ const logger = require('../utils/logger');
 const XLSX = require('xlsx');
 
 class SalaryStructureController {
+  _pickActiveStructure(emp) {
+    const list = Array.isArray(emp?.salaryStructures) ? [...emp.salaryStructures] : [];
+    if (list.length === 0) return null;
+    list.sort((a, b) => {
+      const aTime = a.effective_from ? new Date(a.effective_from).getTime() : 0;
+      const bTime = b.effective_from ? new Date(b.effective_from).getTime() : 0;
+      if (bTime !== aTime) return bTime - aTime;
+      return (b.id || 0) - (a.id || 0);
+    });
+    return list.find((s) => s.effective_to == null) || list[0];
+  }
   /**
    * POST /api/v1/payroll/calculate-ctc
    * Stateless simulator endpoint
@@ -226,7 +237,7 @@ class SalaryStructureController {
       const minWages = await MinimumWage.findAll({ raw: true });
 
       const roster = employees.map((emp) => {
-        const struct = (emp.salaryStructures && emp.salaryStructures[0]) || null;
+        const struct = this._pickActiveStructure(emp);
         const empState = struct?.state || emp.office?.state || 'MP';
         const empCat = struct?.wages_category || 'Skilled';
 
@@ -808,7 +819,7 @@ class SalaryStructureController {
 
       employees.forEach((emp, index) => {
         const r = index + 2;
-        const struct = (emp.salaryStructures && emp.salaryStructures[0]) || null;
+        const struct = this._pickActiveStructure(emp);
         const fixedGross = Number(struct?.fixed_gross || emp.fixed_gross || 0);
         const fixedBasic = Math.round(fixedGross * 0.50);
         const fixedHra = Math.round(fixedBasic * 0.40);
@@ -936,7 +947,7 @@ class SalaryStructureController {
         const calcWs = wb.Sheets['CTC_Calculator'];
         employees.forEach((emp, idx) => {
           const r = idx + 4;
-          const struct = (emp.salaryStructures && emp.salaryStructures[0]) || null;
+          const struct = this._pickActiveStructure(emp);
           const fixedGross = Number(struct?.fixed_gross || emp.fixed_gross || 0);
           const annualAmount = fixedGross * 12;
 

@@ -248,11 +248,16 @@ class PayrollService {
     const empIds = employees.map(e => e.id);
     const structures = await SalaryStructure.findAll({
       where: { employee_id: { [Op.in]: empIds } },
-      order: [['effective_from', 'DESC']],
+      order: [['effective_from', 'DESC'], ['id', 'DESC']],
     });
 
-    // Build a map: employee_id → latest SalaryStructure
+    // Build a map: employee_id → active (effective_to == null) or latest SalaryStructure
     const structureMap = {};
+    for (const s of structures) {
+      if (s.effective_to == null && !structureMap[s.employee_id]) {
+        structureMap[s.employee_id] = s;
+      }
+    }
     for (const s of structures) {
       if (!structureMap[s.employee_id]) {
         structureMap[s.employee_id] = s;

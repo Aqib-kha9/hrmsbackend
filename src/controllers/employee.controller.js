@@ -412,7 +412,10 @@ class EmployeeController {
 
       // Sheet 3: Salary & Statutory Structure Master (Wage Code 2026 Compliant)
       const salaryRows = employees.map((emp, idx) => {
-        const struct = (emp.salaryStructures && emp.salaryStructures[0]) || {};
+        const sortedStructs = Array.isArray(emp.salaryStructures)
+          ? [...emp.salaryStructures].sort((a, b) => (b.id || 0) - (a.id || 0))
+          : [];
+        const struct = sortedStructs.find((s) => s.effective_to == null) || sortedStructs[0] || {};
         const matchedInv = invMap[emp.email?.trim().toLowerCase()] || invMap[emp.phone?.trim()] || {};
         const sub = (matchedInv.submitted_data && typeof matchedInv.submitted_data === 'object') ? matchedInv.submitted_data : {};
         const gross = Number(emp.fixed_gross) || Number(struct.fixed_gross) || Number(sub.fixed_gross) || 0;

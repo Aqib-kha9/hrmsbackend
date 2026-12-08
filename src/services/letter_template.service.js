@@ -185,9 +185,13 @@ class LetterTemplateService {
     let activeStructure = null;
     if (employeeId && employee && employee.id !== 'candidate') {
       try {
-        activeStructure = await SalaryStructure.findOne({
-          where: { employee_id: employee.id, is_active: true }
-        });
+        activeStructure = (await SalaryStructure.findOne({
+          where: { employee_id: employee.id, effective_to: null },
+          order: [['effective_from', 'DESC'], ['id', 'DESC']],
+        })) || (await SalaryStructure.findOne({
+          where: { employee_id: employee.id },
+          order: [['effective_from', 'DESC'], ['id', 'DESC']],
+        }));
       } catch (err) {
         logger.warn(`Could not load active salary structure for employee ${employee.id}: ${err.message}`);
       }

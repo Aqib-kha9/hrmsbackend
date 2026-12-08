@@ -24,6 +24,17 @@ const { getWeekendDays, getHolidaysInMonth, countWorkingDaysInMonth, countElapse
  *   PT = slab-based
  */
 class ReportService {
+  _getActiveStructure(emp) {
+    const list = Array.isArray(emp?.salaryStructures) ? [...emp.salaryStructures] : [];
+    if (list.length === 0) return null;
+    list.sort((a, b) => {
+      const aTime = a.effective_from ? new Date(a.effective_from).getTime() : 0;
+      const bTime = b.effective_from ? new Date(b.effective_from).getTime() : 0;
+      if (bTime !== aTime) return bTime - aTime;
+      return (b.id || 0) - (a.id || 0);
+    });
+    return list.find((s) => s.effective_to == null) || list[0];
+  }
 
   // ─────────────────────────────────────────────────────────────────
   // Core calculation (mirrors PayrollLedgerService._calculateRow)
@@ -172,7 +183,7 @@ class ReportService {
         ? (Number(monthly.absent_days) + Number(monthly.half_days) * 0.5)
         : (entry ? entry.absent_days : 0);
 
-      const activeStructure = emp.salaryStructures?.find(s => s.status === 'active') || (emp.salaryStructures && emp.salaryStructures[0]) || null;
+      const activeStructure = this._getActiveStructure(emp);
       const ptApplicable = activeStructure ? (activeStructure.pt_applicable !== false) : (emp.pt_applicable !== false);
       const fixedGross = Number(activeStructure?.fixed_gross) || Number(emp.fixed_gross) || 0;
       const pfApplicable = activeStructure ? (activeStructure.pf_applicable !== false) : (emp.pf_applicable !== false);
@@ -318,7 +329,7 @@ class ReportService {
         ? (Number(monthly.absent_days) + Number(monthly.half_days) * 0.5)
         : (entry ? entry.absent_days : 0);
 
-      const activeStructure = emp.salaryStructures?.find(s => s.status === 'active') || (emp.salaryStructures && emp.salaryStructures[0]) || null;
+      const activeStructure = this._getActiveStructure(emp);
       const ptApplicable = activeStructure ? (activeStructure.pt_applicable !== false) : (emp.pt_applicable !== false);
       const fixedGross = Number(activeStructure?.fixed_gross) || Number(emp.fixed_gross) || 0;
       const pfApplicable = activeStructure ? (activeStructure.pf_applicable !== false) : (emp.pf_applicable !== false);
@@ -415,7 +426,7 @@ class ReportService {
         ? (Number(monthly.absent_days) + Number(monthly.half_days) * 0.5)
         : (entry ? entry.absent_days : 0);
 
-      const activeStructure = emp.salaryStructures?.find(s => s.status === 'active') || (emp.salaryStructures && emp.salaryStructures[0]) || null;
+      const activeStructure = this._getActiveStructure(emp);
       const ptApplicable = activeStructure ? (activeStructure.pt_applicable !== false) : (emp.pt_applicable !== false);
       const fixedGross = Number(activeStructure?.fixed_gross) || Number(emp.fixed_gross) || 0;
       const pfApplicable = activeStructure ? (activeStructure.pf_applicable !== false) : (emp.pf_applicable !== false);
