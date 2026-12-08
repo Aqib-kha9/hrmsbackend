@@ -192,9 +192,9 @@ class OnboardingInvitationService {
       let filePath = doc.file_path || null;
 
       if (doc.data_url && typeof doc.data_url === 'string') {
-        try {
-          const matches = doc.data_url.match(/^data:([A-Za-z0-9.+_-]+\/[A-Za-z0-9.+_-]+)(?:;[^;,]+)*;base64,(.+)$/);
-          if (matches && matches.length === 3) {
+        const matches = doc.data_url.match(/^data:([A-Za-z0-9.+_-]+\/[A-Za-z0-9.+_-]+)(?:;[^;,]+)*;base64,(.+)$/);
+        if (matches && matches.length === 3) {
+          try {
             const mimeType = matches[1];
             const base64Data = matches[2];
             const buffer = Buffer.from(base64Data, 'base64');
@@ -210,9 +210,13 @@ class OnboardingInvitationService {
             });
             fileUrl = uploadRes.secure_url || uploadRes.url || uploadRes.public_id;
             filePath = uploadRes.secure_url || uploadRes.url || uploadRes.public_id;
+          } catch (uploadErr) {
+            logger.error(`Failed to save uploaded doc ${doc.filename}: ${uploadErr.message}`);
+            throw new AppError(`Failed to upload document "${doc.filename || doc.type}". Please try again.`, 500);
           }
-        } catch (uploadErr) {
-          logger.warn(`Failed to save uploaded doc ${doc.filename}: ${uploadErr.message}`);
+          if (!fileUrl && !filePath) {
+            throw new AppError(`Failed to store uploaded document "${doc.filename || doc.type}". Please try again.`, 500);
+          }
         }
       }
 
