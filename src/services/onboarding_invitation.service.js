@@ -544,7 +544,12 @@ class OnboardingInvitationService {
       }
     }
 
-    // Update invitation status
+    // Update invitation status and link approved employee metadata for cascade cleanup
+    invite.submitted_data = {
+      ...(invite.submitted_data && typeof invite.submitted_data === 'object' ? invite.submitted_data : {}),
+      approved_employee_id: newEmployee.id,
+      approved_emp_code: newEmployee.emp_code,
+    };
     invite.status = 'approved';
     invite.approved_by = approvedBy;
     invite.approved_at = new Date();
@@ -575,6 +580,92 @@ class OnboardingInvitationService {
   }
 
   /**
+   * Permanently delete an onboarding invitation record
+   */
+  async deleteInvitation(invitationId) {
+    const invite = await OnboardingInvitation.findByPk(invitationId);
+    if (!invite) throw new AppError('Invitation not found', 404);
+
+    const docs = Array.isArray(invite.submitted_data?.uploaded_docs)
+      ? invite.submitted_data.uploaded_docs
+      : [];
+
+    await invite.destroy();
+
+    for (const doc of docs) {
+      const target = doc?.file_path || doc?.file_url;
+      if (target) {
+        try {
+          await uploadService.deleteFile(target);
+        } catch (fileErr) {
+          logger.warn(`Could not delete onboarding doc file ${target}: ${fileErr.message}`);
+        }
+      }
+    }
+
+    logger.info(`Onboarding invitation ${invitationId} (${invite.email}) permanently deleted`);
+    return { id: invitationId, email: invite.email };
+  }
+
+  /**
+   * Filter out stale 'approved' invitations whose employee was permanently hard-deleted
+   * (or superseded by a newer approval for the same email after hard-delete).
+   */
+  async filterOrphanedApprovedInvitations(rows = []) {
+    if (!Array.isArray(rows) || rows.length === 0) return [];
+    const hasApproved = rows.some((r) => r.status === 'approved');
+    if (!hasApproved) return rows;
+
+    const employees = await Employee.findAll({
+      attributes: ['id', 'email', 'phone', 'emp_code'],
+    });
+    const empById = new Map();
+    const empByEmail = new Map();
+    for (const emp of employees) {
+      empById.set(Number(emp.id), emp);
+      if (emp.email) empByEmail.set(emp.email.trim().toLowerCase(), emp);
+    }
+
+    // Group approved invitations by email to pick the active matching row if legacy duplicates exist
+    const bestApprovedIdByEmail = new Map();
+    for (const inv of rows) {
+      if (inv.status !== 'approved') continue;
+      const sub = inv.submitted_data && typeof inv.submitted_data === 'object' ? inv.submitted_data : {};
+      if (sub.approved_employee_id != null) continue;
+      const emailLower = inv.email ? inv.email.trim().toLowerCase() : '';
+      const matchedEmp = emailLower ? empByEmail.get(emailLower) : null;
+      if (!matchedEmp) continue;
+
+      const invPhone = String(inv.phone || sub.phone || '').replace(/\D/g, '').slice(-10);
+      const empPhone = String(matchedEmp.phone || '').replace(/\D/g, '').slice(-10);
+      const isPhoneMatch = Boolean(invPhone && empPhone && invPhone === empPhone);
+
+      const prevBest = bestApprovedIdByEmail.get(emailLower);
+      if (!prevBest) {
+        bestApprovedIdByEmail.set(emailLower, { id: inv.id, isPhoneMatch });
+      } else if (isPhoneMatch && !prevBest.isPhoneMatch) {
+        bestApprovedIdByEmail.set(emailLower, { id: inv.id, isPhoneMatch });
+      } else if (isPhoneMatch === prevBest.isPhoneMatch && inv.id > prevBest.id) {
+        bestApprovedIdByEmail.set(emailLower, { id: inv.id, isPhoneMatch });
+      }
+    }
+
+    return rows.filter((inv) => {
+      if (inv.status !== 'approved') return true;
+      const sub = inv.submitted_data && typeof inv.submitted_data === 'object' ? inv.submitted_data : {};
+      if (sub.approved_employee_id != null) {
+        return empById.has(Number(sub.approved_employee_id));
+      }
+      const emailLower = inv.email ? inv.email.trim().toLowerCase() : '';
+      if (!emailLower || !empByEmail.has(emailLower)) {
+        return false;
+      }
+      const best = bestApprovedIdByEmail.get(emailLower);
+      return !best || best.id === inv.id;
+    });
+  }
+
+  /**
    * List all invitations for Admin / HR review
    */
   async getAllInvitations({ status, search, page = 1, limit = 20 } = {}) {
@@ -589,8 +680,11 @@ class OnboardingInvitationService {
       ];
     }
 
-    const offset = (page - 1) * limit;
-    const { rows, count } = await OnboardingInvitation.findAndCountAll({
+    const parsedPage = parseInt(page) || 1;
+    const parsedLimit = parseInt(limit) || 20;
+    const offset = (parsedPage - 1) * parsedLimit;
+
+    const allRows = await OnboardingInvitation.findAll({
       where,
       include: [
         { model: Office, as: 'office', attributes: ['id', 'name'] },
@@ -599,17 +693,19 @@ class OnboardingInvitationService {
         { model: Employee, as: 'approver', attributes: ['id', 'name', 'emp_code'] },
       ],
       order: [['created_at', 'DESC'], ['id', 'DESC']],
-      limit: parseInt(limit),
-      offset: parseInt(offset),
     });
 
+    const filteredRows = await this.filterOrphanedApprovedInvitations(allRows);
+    const total = filteredRows.length;
+    const paginatedRows = filteredRows.slice(offset, offset + parsedLimit);
+
     return {
-      data: rows,
+      data: paginatedRows,
       pagination: {
-        page: parseInt(page),
-        limit: parseInt(limit),
-        total: count,
-        totalPages: Math.ceil(count / limit),
+        page: parsedPage,
+        limit: parsedLimit,
+        total,
+        totalPages: Math.ceil(total / parsedLimit),
       },
     };
   }

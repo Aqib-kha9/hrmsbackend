@@ -16,6 +16,7 @@ router.post('/invite', requirePermission('onboarding:create'), onboardingInvitat
 router.get('/invitations', requirePermission('onboarding:read'), onboardingInvitationController.getAllInvitations);
 router.post('/approve/:id', requirePermission('onboarding:update'), onboardingInvitationController.approveInvitation);
 router.post('/reject/:id', requirePermission('onboarding:update'), onboardingInvitationController.rejectInvitation);
+router.delete('/invitations/:id', requirePermission('onboarding:delete'), onboardingInvitationController.deleteInvitation);
 router.post('/invitations/:id/send-appointment-letter', requirePermission('onboarding:update'), letterController.issueAndSendAppointmentLetter);
 
 module.exports = router;

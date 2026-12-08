@@ -89,6 +89,18 @@ class OnboardingInvitationController {
       return next(err);
     }
   }
+
+  // ── Admin: Permanently delete invitation record ──
+  async deleteInvitation(req, res, next) {
+    try {
+      const { id } = req.params;
+      const result = await onboardingInvitationService.deleteInvitation(id);
+      return success(res, 'Invitation deleted permanently', result, 200);
+    } catch (err) {
+      logger.error(`Delete invitation error: ${err.message}`);
+      return next(err);
+    }
+  }
 }
 
 module.exports = new OnboardingInvitationController();

@@ -290,6 +290,8 @@ class EmployeeController {
         logger.warn(`Could not load invitations with associations: ${invErr.message}, loading bare invitations`);
         invitations = await OnboardingInvitation.findAll({ order: [['id', 'DESC']] });
       }
+      const onboardingInvitationService = require('../services/onboarding_invitation.service');
+      invitations = await onboardingInvitationService.filterOrphanedApprovedInvitations(invitations);
 
       // Map invitations by email and phone for quick fallback lookup
       const invMap = {};

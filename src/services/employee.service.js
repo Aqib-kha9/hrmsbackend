@@ -30,6 +30,7 @@ const { AppError } = require('../middleware/error.middleware');
 const { Op } = require('sequelize');
 const logger = require('../utils/logger');
 const { PAGINATION, ROLES, EMPLOYEE_STATUS, SALARY_REVISION_TYPES } = require('../utils/constants');
+const uploadService = require('./upload.service');
 
 class EmployeeService {
   async getEmployeeById(employeeId) {
@@ -363,9 +364,52 @@ class EmployeeService {
           { where: { approved_by: employeeId }, transaction: t }
         );
 
+        // 5b. Permanently remove OnboardingInvitation records belonging to this deleted employee
+        // (prevents deleted employees from remaining in Candidate Submissions / Master Excel)
+        const empEmailLower = employee.email ? employee.email.trim().toLowerCase() : null;
+        const allInvitations = await OnboardingInvitation.findAll({
+          attributes: ['id', 'email', 'submitted_data'],
+          transaction: t,
+        });
+        const matchingInvitations = allInvitations.filter((inv) => {
+          const invEmailLower = inv.email ? inv.email.trim().toLowerCase() : null;
+          const sub = inv.submitted_data && typeof inv.submitted_data === 'object' ? inv.submitted_data : {};
+          const linkedEmpId = sub.approved_employee_id != null ? Number(sub.approved_employee_id) : null;
+          const linkedEmpCode = sub.approved_emp_code || null;
+          return (
+            (empEmailLower && invEmailLower === empEmailLower) ||
+            (linkedEmpId !== null && linkedEmpId === Number(employeeId)) ||
+            (employee.emp_code && linkedEmpCode === employee.emp_code)
+          );
+        });
+        const matchingInvitationIds = matchingInvitations.map((inv) => inv.id);
+        if (matchingInvitationIds.length > 0) {
+          await OnboardingInvitation.destroy({
+            where: { id: { [Op.in]: matchingInvitationIds } },
+            transaction: t,
+          });
+        }
+
         // 6. Finally, delete the employee
         await employee.destroy({ transaction: t });
         await t.commit();
+
+        // Best-effort cleanup of uploaded draft/submission files from storage
+        for (const inv of matchingInvitations) {
+          const docs = inv.submitted_data?.uploaded_docs;
+          if (Array.isArray(docs)) {
+            for (const doc of docs) {
+              const target = doc?.file_path || doc?.file_url;
+              if (target) {
+                try {
+                  await uploadService.deleteFile(target);
+                } catch (fileErr) {
+                  logger.warn(`Could not delete onboarding file ${target}: ${fileErr.message}`);
+                }
+              }
+            }
+          }
+        }
         logger.info(`Employee ${employee.emp_code} (ID: ${employeeId}) permanently deleted`);
         return { id: employeeId, emp_code: employee.emp_code, name: employee.name };
       } catch (err) {
