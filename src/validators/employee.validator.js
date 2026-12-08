@@ -51,7 +51,7 @@ const updateEmployeeSchema = Joi.object({
   payment_mode: Joi.string().max(50).allow('', null).optional(),
   bank_name: Joi.string().max(100).allow('', null).optional(),
   bank_account_number: Joi.string().max(50).allow('', null).optional(),
-  ifsc_code: Joi.string().max(20).allow('', null).optional(),
+  ifsc_code: Joi.string().max(50).allow('', null).optional(),
   pf_applicable: Joi.boolean().optional(),
   pf_ceiling: Joi.boolean().optional(),
   pf_contribution_mode: Joi.string().valid('none', 'employee_only', 'employer_only', 'shared').optional(),

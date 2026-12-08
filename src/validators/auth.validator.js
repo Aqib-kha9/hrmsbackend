@@ -68,7 +68,7 @@ const registerSchema = Joi.object({
   payment_mode: Joi.string().max(50).optional().allow(null, ''),
   bank_name: Joi.string().max(100).optional().allow(null, ''),
   bank_account_number: Joi.string().max(30).optional().allow(null, ''),
-  ifsc_code: Joi.string().max(20).optional().allow(null, ''),
+  ifsc_code: Joi.string().max(50).optional().allow(null, ''),
 
   // ── Statutory identifiers ──
   pan_number: Joi.string().max(10).optional().allow(null, ''),

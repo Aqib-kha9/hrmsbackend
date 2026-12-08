@@ -214,7 +214,7 @@ const Employee = sequelize.define('Employee', {
     comment: 'Bank account number (encrypted/hashed at app level)',
   },
   ifsc_code: {
-    type: DataTypes.STRING(15),
+    type: DataTypes.STRING(50),
     allowNull: true,
     comment: 'IFSC code for NEFT/RTGS',
   },
