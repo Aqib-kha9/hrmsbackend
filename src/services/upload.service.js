@@ -118,12 +118,103 @@ class UploadService {
     });
   }
 
+  _detectExtFromMagicBytes(buffer) {
+    if (!Buffer.isBuffer(buffer) || buffer.length < 4) return null;
+    if (buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff) return 'jpg';
+    if (buffer[0] === 0x89 && buffer[1] === 0x50 && buffer[2] === 0x4e && buffer[3] === 0x47) return 'png';
+    if (buffer[0] === 0x25 && buffer[1] === 0x50 && buffer[2] === 0x44 && buffer[3] === 0x46) return 'pdf';
+    if (buffer.slice(0, 4).toString('ascii') === 'GIF8') return 'gif';
+    if (buffer.length >= 12 && buffer.slice(0, 4).toString('ascii') === 'RIFF' && buffer.slice(8, 12).toString('ascii') === 'WEBP') return 'webp';
+    return null;
+  }
+
+  _detectExtFromBufferAndOptions(buffer, options = {}) {
+    const rawFormat = (options.format || '').toString().replace(/^\./, '').trim().toLowerCase();
+    if (rawFormat && rawFormat !== 'bin') return rawFormat;
+
+    const mime = (options.mimetype || '').toString().toLowerCase().trim();
+    const mimeMap = {
+      'image/jpeg': 'jpg',
+      'image/jpg': 'jpg',
+      'image/png': 'png',
+      'image/webp': 'webp',
+      'image/gif': 'gif',
+      'image/svg+xml': 'svg',
+      'application/pdf': 'pdf',
+      'application/msword': 'doc',
+      'application/vnd.openxmlformats-officedocument.wordprocessingml.document': 'docx',
+    };
+    if (mimeMap[mime]) return mimeMap[mime];
+
+    return this._detectExtFromMagicBytes(buffer) || 'bin';
+  }
+
+  /**
+   * Serve legacy .bin uploads with accurate Content-Type & optional Content-Disposition download filename
+   */
+  applyUploadHeaders(req, res) {
+    const extToMime = {
+      jpg: 'image/jpeg',
+      png: 'image/png',
+      pdf: 'application/pdf',
+      gif: 'image/gif',
+      webp: 'image/webp',
+    };
+
+    let decodedPath = '';
+    try {
+      decodedPath = decodeURIComponent(req.path || '').replace(/^\/+/, '');
+    } catch {
+      decodedPath = (req.path || '').replace(/^\/+/, '');
+    }
+    const uploadsRoot = path.resolve(this.baseUploadDir);
+    const resolvedFile = path.resolve(uploadsRoot, decodedPath);
+    if (!resolvedFile.startsWith(uploadsRoot + path.sep)) return;
+    if (!fs.existsSync(resolvedFile) || !fs.statSync(resolvedFile).isFile()) return;
+
+    const isBinFile = resolvedFile.toLowerCase().endsWith('.bin');
+    const wantsDownload = req.query.download === '1' || req.query.download === 'true';
+
+    let detectedExt = null;
+    if (isBinFile) {
+      let fd;
+      try {
+        fd = fs.openSync(resolvedFile, 'r');
+        const header = Buffer.alloc(16);
+        const bytesRead = fs.readSync(fd, header, 0, 16, 0);
+        detectedExt = this._detectExtFromMagicBytes(header.slice(0, bytesRead));
+      } catch {
+        // Fallback to static handler defaults
+      } finally {
+        if (fd !== undefined) {
+          try { fs.closeSync(fd); } catch {}
+        }
+      }
+      if (detectedExt && extToMime[detectedExt]) {
+        res.setHeader('Content-Type', extToMime[detectedExt]);
+      }
+    }
+
+    if (wantsDownload || detectedExt) {
+      const rawName = typeof req.query.filename === 'string' ? req.query.filename : path.basename(resolvedFile);
+      let safeName = path.basename(rawName).replace(/["\r\n]/g, '').trim() || path.basename(resolvedFile);
+      if (detectedExt) {
+        if (safeName.toLowerCase().endsWith('.bin')) {
+          safeName = `${safeName.slice(0, -4)}.${detectedExt}`;
+        } else if (!path.extname(safeName)) {
+          safeName = `${safeName}.${detectedExt}`;
+        }
+      }
+      res.setHeader('Content-Disposition', `${wantsDownload ? 'attachment' : 'inline'}; filename="${safeName}"`);
+    }
+  }
+
   /**
    * Local file system upload implementation
    */
   async _uploadToLocal(buffer, options = {}) {
     const folderPath = options.folder || 'hrms/general';
-    const fileExt = options.format || 'bin';
+    const fileExt = this._detectExtFromBufferAndOptions(buffer, options);
     const uniqueSuffix = crypto.randomBytes(16).toString('hex');
     const filename = `${uniqueSuffix}.${fileExt}`;
     const targetDir = path.join(this.baseUploadDir, folderPath);

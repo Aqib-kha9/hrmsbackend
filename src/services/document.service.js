@@ -2,6 +2,7 @@ const { Document, Employee } = require('../models');
 const { AppError } = require('../middleware/error.middleware');
 const { Op } = require('sequelize');
 const logger = require('../utils/logger');
+const path = require('path');
 const { PAGINATION } = require('../utils/constants');
 const uploadService = require('./upload.service');
 
@@ -99,15 +100,30 @@ class DocumentService {
     const { buffer, originalname, mimetype, size } = fileData;
 
     // Determine resource type — images vs raw (PDFs)
-    const isImage = mimetype.startsWith('image/');
+    const isImage = (mimetype || '').startsWith('image/');
     const resourceType = isImage ? 'image' : 'raw';
     const folder = `hrms/documents/employee_${employeeId}`;
 
-    // Upload file buffer to Local Storage
+    const mimeToExt = {
+      'image/jpeg': 'jpg',
+      'image/jpg': 'jpg',
+      'image/png': 'png',
+      'image/webp': 'webp',
+      'image/gif': 'gif',
+      'application/pdf': 'pdf',
+      'application/msword': 'doc',
+      'application/vnd.openxmlformats-officedocument.wordprocessingml.document': 'docx',
+    };
+    const extFromName = originalname ? path.extname(originalname).replace(/^\./, '').toLowerCase() : '';
+    const format = (extFromName && extFromName !== 'bin' ? extFromName : mimeToExt[(mimetype || '').toLowerCase()]) || undefined;
+
+    // Upload file buffer to Cloudinary / Local Storage
     const uploadResult = await uploadService.uploadFile(buffer, {
       folder,
       filename: originalname.replace(/\.[^.]+$/, ''), // strip extension
       resourceType,
+      format,
+      mimetype,
     });
 
     // Create document record in DB with Cloudinary URL

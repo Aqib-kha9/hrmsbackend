@@ -67,6 +67,7 @@ app.use(
     if (req.method === 'OPTIONS') {
       return res.sendStatus(204);
     }
+    require('./services/upload.service').applyUploadHeaders(req, res);
     next();
   },
   express.static(path.join(__dirname, '../uploads'))
