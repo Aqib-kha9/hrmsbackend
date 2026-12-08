@@ -119,13 +119,26 @@ class AuthService {
         basic_salary: employee.basic_salary,
         pf_applicable: employee.pf_applicable,
         pf_ceiling: employee.pf_ceiling,
+        pf_contribution_mode: employee.pf_contribution_mode || 'shared',
+        pf_employment_date: employee.pf_employment_date,
         esic_applicable: employee.esic_applicable,
+        esic_contribution_mode: employee.esic_contribution_mode || 'shared',
+        esic_number: employee.esic_number,
+        marital_status: employee.marital_status,
+        father_or_husband_name: employee.father_or_husband_name,
+        blood_group: employee.blood_group,
+        lic_details: employee.lic_details,
+        aadhaar_number: employee.aadhaar_number,
+        payment_mode: employee.payment_mode || 'Bank Transfer',
         bank_name: employee.bank_name,
         bank_account_number: employee.bank_account_number,
         ifsc_code: employee.ifsc_code,
         pan_number: employee.pan_number,
         pf_number: employee.pf_number,
         uan: employee.uan,
+        emergency_contact_name: employee.emergency_contact_name,
+        emergency_contact_phone: employee.emergency_contact_phone,
+        emergency_contact_relation: employee.emergency_contact_relation,
         shift_start_time: employee.shift_start_time,
         shift_end_time: employee.shift_end_time,
         is_attendance_allowed: employee.is_attendance_allowed !== false,
@@ -660,11 +673,6 @@ class AuthService {
             },
           ],
         },
-        {
-          association: 'salaryStructures',
-          order: [['effective_from', 'DESC']],
-          limit: 1,
-        },
       ],
     });
 
@@ -709,9 +717,13 @@ class AuthService {
       } catch (_) {}
     }
 
-    const latestSalary = employee.salaryStructures && employee.salaryStructures.length > 0
-      ? employee.salaryStructures[0]
-      : null;
+    const latestSalary = (await SalaryStructure.findOne({
+      where: { employee_id: employeeId, effective_to: null },
+      order: [['effective_from', 'DESC'], ['id', 'DESC']],
+    })) || (await SalaryStructure.findOne({
+      where: { employee_id: employeeId },
+      order: [['effective_from', 'DESC'], ['id', 'DESC']],
+    }));
 
     // Fetch ALL active offices in the system so the mobile
     // app can validate geo-fence against every office location (not just
@@ -776,7 +788,17 @@ class AuthService {
       basic_salary: employee.basic_salary,
       pf_applicable: employee.pf_applicable,
       pf_ceiling: employee.pf_ceiling,
+      pf_contribution_mode: employee.pf_contribution_mode || 'shared',
+      pf_employment_date: employee.pf_employment_date,
       esic_applicable: employee.esic_applicable,
+      esic_contribution_mode: employee.esic_contribution_mode || 'shared',
+      esic_number: employee.esic_number,
+      marital_status: employee.marital_status,
+      father_or_husband_name: employee.father_or_husband_name,
+      blood_group: employee.blood_group,
+      lic_details: employee.lic_details,
+      aadhaar_number: employee.aadhaar_number,
+      payment_mode: employee.payment_mode || 'Bank Transfer',
       // Bank
       bank_name: employee.bank_name,
       bank_account_number: employee.bank_account_number,
@@ -790,6 +812,7 @@ class AuthService {
       company_name: employee.company ? employee.company.name : employee.company_name,
       // Emergency
       emergency_contact_name: employee.emergency_contact_name,
+      emergency_contact_phone: employee.emergency_contact_phone,
       emergency_contact_relation: employee.emergency_contact_relation,
       shift_start_time: employee.shift_start_time,
       shift_end_time: employee.shift_end_time,

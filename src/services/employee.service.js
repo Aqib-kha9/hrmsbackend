@@ -122,6 +122,8 @@ class EmployeeService {
 
     // Normalize empty strings to null on nullable columns
     const nullableFields = [
+      'phone', 'designation', 'address', 'blood_group', 'location', 'company_name',
+      'shift_start_time', 'shift_end_time',
       'father_or_husband_name', 'pan_number', 'aadhaar_number', 'uan',
       'pf_number', 'esic_number', 'lic_details', 'hr_manager',
       'date_of_birth', 'date_of_joining', 'pf_employment_date',
