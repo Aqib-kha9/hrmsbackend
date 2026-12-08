@@ -92,11 +92,17 @@ class DocumentController {
         return res.status(400).json({ success: false, message: 'No files provided. Please attach at least one file.' });
       }
 
-      // Parse per-file types if sent as JSON array, otherwise fall back to single type or auto-detect
+      // Parse per-file types and display names if sent as JSON arrays
       let types = [];
+      let names = [];
       try {
         if (req.body.types) {
           types = JSON.parse(req.body.types);
+        }
+      } catch { /* ignore parse errors */ }
+      try {
+        if (req.body.names) {
+          names = JSON.parse(req.body.names);
         }
       } catch { /* ignore parse errors */ }
 
@@ -110,9 +116,9 @@ class DocumentController {
           size: file.size,
         };
 
-        // Determine type: explicit per-file type > explicit single type > auto-detect from filename
+        // Determine display name and type
         const metadata = {
-          name: file.originalname,
+          name: (Array.isArray(names) && names[i]) || file.originalname,
           type: (Array.isArray(types) && types[i]) || req.body.type || 'other',
         };
 

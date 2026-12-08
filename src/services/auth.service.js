@@ -1,5 +1,5 @@
 const bcrypt = require('bcryptjs');
-const { Employee, SalaryStructure, SalaryRevision, LeaveBalance, Letter, Notification, Office, sequelize } = require('../models');
+const { Employee, Role, SalaryStructure, SalaryRevision, LeaveBalance, Letter, Notification, Office, sequelize } = require('../models');
 const { generateAccessToken, generateRefreshToken, verifyRefreshToken } = require('../utils/jwt');
 const { AppError } = require('../middleware/error.middleware');
 const logger = require('../utils/logger');
@@ -286,24 +286,31 @@ class AuthService {
     for (let attempt = 1; attempt <= MAX_RETRIES; attempt++) {
       try {
         result = await sequelize.transaction(async (t) => {
+          // 0. Resolve RBAC role_id matching role string (case-insensitive)
+          const rawRole = (employeeData.role || 'employee').trim();
+          const roleLookupName = rawRole.toUpperCase().replace(/\s+/g, '_');
+          const matchedRole = await Role.findOne({ where: { name: roleLookupName }, transaction: t }).catch(() => null);
+          const cleanStr = (val) => (typeof val === 'string' && val.trim() === '' ? null : (val ?? null));
+
           // 1. Create Employee
           const employee = await Employee.create({
             emp_code: empCode,
             name: employeeData.name,
             email: employeeData.email,
-            phone: employeeData.phone,
+            phone: cleanStr(employeeData.phone),
             password: hashedPassword,
-            designation: employeeData.designation,
-            department: employeeData.department,
-            hr_manager: employeeData.hr_manager || employeeData.hrManager || null,
-            role: employeeData.role || 'employee',
-            date_of_joining: employeeData.date_of_joining,
-            date_of_birth: employeeData.date_of_birth,
-            gender: employeeData.gender,
-            marital_status: employeeData.marital_status || 'unmarried',
-            father_or_husband_name: employeeData.father_or_husband_name || employeeData.father_husband_name || null,
-            address: employeeData.address,
-            office_id: employeeData.office_id,
+            designation: cleanStr(employeeData.designation),
+            department: cleanStr(employeeData.department),
+            hr_manager: cleanStr(employeeData.hr_manager || employeeData.hrManager),
+            role: rawRole.toLowerCase().replace(/\s+/g, '_'),
+            role_id: matchedRole ? matchedRole.id : null,
+            date_of_joining: cleanStr(employeeData.date_of_joining),
+            date_of_birth: cleanStr(employeeData.date_of_birth),
+            gender: cleanStr(employeeData.gender),
+            marital_status: cleanStr(employeeData.marital_status) || 'unmarried',
+            father_or_husband_name: cleanStr(employeeData.father_or_husband_name || employeeData.father_husband_name),
+            address: cleanStr(employeeData.address),
+            office_id: employeeData.office_id || null,
             company_id: employeeData.company_id || null,
             status: 'active',
             is_first_login: true,
@@ -316,32 +323,32 @@ class AuthService {
             pf_applicable: employeeData.pf_applicable !== false,
             pf_ceiling: employeeData.pf_ceiling || false,
             pf_contribution_mode: employeeData.pf_contribution_mode || 'shared',
-            pf_employment_date: employeeData.pf_employment_date || null,
+            pf_employment_date: cleanStr(employeeData.pf_employment_date),
             esic_applicable: employeeData.esic_applicable || false,
             esic_contribution_mode: employeeData.esic_contribution_mode || 'shared',
-            esic_number: employeeData.esic_number || null,
+            esic_number: cleanStr(employeeData.esic_number),
             // Bank
-            bank_name: employeeData.bank_name,
-            bank_account_number: employeeData.bank_account_number,
-            ifsc_code: employeeData.ifsc_code,
-            payment_mode: employeeData.payment_mode || 'Bank Transfer',
+            bank_name: cleanStr(employeeData.bank_name),
+            bank_account_number: cleanStr(employeeData.bank_account_number),
+            ifsc_code: cleanStr(employeeData.ifsc_code),
+            payment_mode: cleanStr(employeeData.payment_mode) || 'Bank Transfer',
             // Statutory
             pan_number: panClean || null,
             aadhaar_number: aadhaarClean || null,
-            lic_details: employeeData.lic_details || null,
-            blood_group: employeeData.blood_group || null,
-            pf_number: employeeData.pf_number,
+            lic_details: cleanStr(employeeData.lic_details),
+            blood_group: cleanStr(employeeData.blood_group),
+            pf_number: cleanStr(employeeData.pf_number),
             uan: uanClean || null,
             // Location
-            location: employeeData.location,
-            company_name: employeeData.company_name || 'Apaar Logistics & Cold Supply Chain Pvt Ltd',
+            location: cleanStr(employeeData.location),
+            company_name: cleanStr(employeeData.company_name) || 'Apaar Logistics & Cold Supply Chain Pvt Ltd',
             // Emergency
-            emergency_contact_name: employeeData.emergency_contact_name,
-            emergency_contact_phone: employeeData.emergency_contact_phone || employeeData.emergency_phone || null,
-            emergency_contact_relation: employeeData.emergency_contact_relation,
+            emergency_contact_name: cleanStr(employeeData.emergency_contact_name),
+            emergency_contact_phone: cleanStr(employeeData.emergency_contact_phone || employeeData.emergency_phone),
+            emergency_contact_relation: cleanStr(employeeData.emergency_contact_relation),
             // Shift configuration
-            shift_start_time: employeeData.shift_start_time || null,
-            shift_end_time: employeeData.shift_end_time || null,
+            shift_start_time: cleanStr(employeeData.shift_start_time),
+            shift_end_time: cleanStr(employeeData.shift_end_time),
             is_rotational_shift: Boolean(employeeData.is_rotational_shift),
             half_day_late_minutes: employeeData.half_day_late_minutes ?? 60,
           }, { transaction: t });

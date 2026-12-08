@@ -20,10 +20,14 @@ const registerSchema = Joi.object({
   password: Joi.string().min(6).required(),
   designation: Joi.string().max(80).optional().allow(null, ''),
   department: Joi.string().max(80).optional().allow(null, ''),
-  role: Joi.string().valid('admin', 'hr', 'manager', 'employee').default('employee'),
+  role: Joi.string().max(50).default('employee'),
   date_of_joining: Joi.date().optional().allow(null, ''),
   date_of_birth: Joi.date().optional().allow(null, ''),
   gender: Joi.string().valid('male', 'female', 'other').optional().allow(null, ''),
+  marital_status: Joi.string().valid('married', 'unmarried', 'other').optional().allow(null, ''),
+  father_or_husband_name: Joi.string().max(150).optional().allow(null, ''),
+  blood_group: Joi.string().max(10).optional().allow(null, ''),
+  hr_manager: Joi.string().max(100).optional().allow(null, ''),
   address: Joi.string().optional().allow(null, ''),
   office_id: Joi.number().integer().optional().allow(null, ''),
   company_id: Joi.number().integer().optional().allow(null, ''),
@@ -41,6 +45,7 @@ const registerSchema = Joi.object({
     .messages({
       'string.pattern.base': 'Shift end time must be in HH:MM or HH:MM:SS format',
     }),
+  is_rotational_shift: Joi.boolean().optional(),
   half_day_late_minutes: Joi.number().integer().min(1).max(480).default(60).optional().allow(null, ''),
 
   // ── Salary configuration ──
@@ -60,15 +65,18 @@ const registerSchema = Joi.object({
   effective_work_days: Joi.number().integer().min(1).max(31).default(26),
 
   // ── Bank details ──
+  payment_mode: Joi.string().max(50).optional().allow(null, ''),
   bank_name: Joi.string().max(100).optional().allow(null, ''),
   bank_account_number: Joi.string().max(30).optional().allow(null, ''),
-  ifsc_code: Joi.string().max(11).optional().allow(null, ''),
+  ifsc_code: Joi.string().max(20).optional().allow(null, ''),
 
   // ── Statutory identifiers ──
   pan_number: Joi.string().max(10).optional().allow(null, ''),
+  aadhaar_number: Joi.string().max(20).optional().allow(null, ''),
   pf_number: Joi.string().max(30).optional().allow(null, ''),
+  pf_employment_date: Joi.date().optional().allow(null, ''),
   esic_number: Joi.string().max(50).optional().allow(null, ''),
-  lic_details: Joi.string().max(100).optional().allow(null, ''),
+  lic_details: Joi.string().max(200).optional().allow(null, ''),
   uan: Joi.string()
     .pattern(/^\d{12}$/)
     .optional()
@@ -83,6 +91,7 @@ const registerSchema = Joi.object({
 
   // ── Emergency contact ──
   emergency_contact_name: Joi.string().max(100).optional().allow(null, ''),
+  emergency_contact_phone: Joi.string().max(20).optional().allow(null, ''),
   emergency_contact_relation: Joi.string().max(50).optional().allow(null, ''),
 
   // ── Salary structure extras (flat allowances) ──

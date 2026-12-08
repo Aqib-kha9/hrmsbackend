@@ -255,6 +255,7 @@ class OnboardingInvitationService {
           type: doc.type,
           filename: doc.filename,
           size: doc.size,
+          mime_type: doc.mime_type || null,
           file_url: fileUrl,
           file_path: filePath,
         });
@@ -325,6 +326,13 @@ class OnboardingInvitationService {
       throw new AppError('Universal Account Number (UAN) must be exactly 12 digits (e.g. 101234567890)', 400);
     }
 
+    const targetCompanyId = overrides.company_id || data.company_id || invite.company_id;
+    const targetOfficeId = overrides.office_id || data.office_id || invite.office_id;
+    const [resolvedCompany, resolvedOffice] = await Promise.all([
+      targetCompanyId ? Company.findByPk(targetCompanyId) : null,
+      targetOfficeId ? Office.findByPk(targetOfficeId) : null,
+    ]);
+
     // Prepare complete employee registration payload with all overrides and submitted candidate data
     const employeePayload = {
       emp_code: overrides.emp_code || data.emp_code || '',
@@ -336,20 +344,24 @@ class OnboardingInvitationService {
       gender: overrides.gender || data.gender || 'male',
       marital_status: overrides.marital_status || data.marital_status || 'unmarried',
       father_or_husband_name: overrides.father_or_husband_name || data.father_or_husband_name || data.father_husband_name || null,
+      blood_group: overrides.blood_group || data.blood_group || null,
       address: overrides.address || data.address || null,
       designation: overrides.designation || data.designation || invite.designation || 'Executive',
       department: overrides.department || data.department || invite.department || 'Operations',
       hr_manager: overrides.hr_manager || data.hr_manager || null,
       role: overrides.role || data.role || 'employee',
       date_of_joining: overrides.date_of_joining || data.date_of_joining || new Date().toISOString().split('T')[0],
-      office_id: overrides.office_id || data.office_id || invite.office_id,
-      company_id: overrides.company_id || data.company_id || invite.company_id,
+      office_id: targetOfficeId,
+      company_id: targetCompanyId,
+      company_name: overrides.company_name || resolvedCompany?.name || null,
+      location: overrides.location || resolvedOffice?.name || null,
       fixed_gross: Number(overrides.fixed_gross) || Number(data.fixed_gross) || Number(invite.fixed_gross) || 0,
       hra_applicable: overrides.hra_applicable !== undefined ? overrides.hra_applicable : (data.hra_applicable !== false),
       special_allowance: Number(overrides.special_allowance) || Number(data.special_allowance) || 0,
       conveyance: Number(overrides.conveyance) || Number(data.conveyance) || 0,
       medical_allowance: Number(overrides.medical_allowance) || Number(data.medical_allowance) || 0,
       performance_allowance: Number(overrides.performance_allowance) || Number(data.performance_allowance) || 0,
+      effective_work_days: Number(overrides.effective_work_days) || Number(data.effective_work_days) || 26,
       annual_ctc: Number(overrides.annual_ctc) || Number(data.annual_ctc) || 0,
       payment_mode: overrides.payment_mode || data.payment_mode || 'Bank Transfer',
       bank_name: overrides.bank_name || data.bank_name || null,
@@ -394,13 +406,13 @@ class OnboardingInvitationService {
             aadhaar: 'id_proof',
             pan_card: 'id_proof',
             pan: 'id_proof',
-            bank_proof: 'other',
-            passbook_cheque: 'other',
+            bank_proof: 'address_proof',
+            passbook_cheque: 'address_proof',
             photo: 'other',
             education_certificate: 'certificate',
             relieving_letter: 'certificate',
             appointment_letter: 'contract',
-            signed_offer_letter: 'contract',
+            signed_offer_letter: 'offer_letter',
             salary_slips: 'other',
             salary_slip: 'other',
             salary_slips_statement: 'other',
@@ -410,13 +422,37 @@ class OnboardingInvitationService {
             form_16: 'other',
             form16: 'other',
           };
+          const labelMapping = {
+            aadhaar_card: 'Aadhaar Card',
+            aadhaar: 'Aadhaar Card',
+            pan_card: 'PAN Card',
+            pan: 'PAN Card',
+            bank_proof: 'Bank Passbook / Cheque',
+            passbook_cheque: 'Cancelled Cheque / Passbook',
+            photo: 'Passport Photo',
+            education_certificate: 'Highest Qualification Certificate',
+            relieving_letter: 'Relieving / Experience Letter',
+            appointment_letter: 'Appointment Letter',
+            signed_offer_letter: 'Signed Offer Letter',
+            salary_slips: 'Salary Slips',
+            salary_slip: 'Salary Slips',
+            salary_slips_statement: 'Salary Slips',
+            bank_statements: 'Bank Statement',
+            bank_statement: 'Bank Statement',
+            resume: 'Resume / CV',
+            form_16: 'Form 16',
+            form16: 'Form 16',
+          };
+          const label = labelMapping[doc.type] || (doc.type ? doc.type.replace(/_/g, ' ') : 'Document');
+          const rawName = doc.filename || `${label}.pdf`;
+          const displayName = rawName.toLowerCase().includes(label.toLowerCase()) ? rawName : `${label} — ${rawName}`;
           await Document.create({
             employee_id: newEmployee.id,
-            name: doc.filename || `${doc.type || 'Document'}.pdf`,
-            type: typeMapping[doc.type] || 'id_proof',
-            file_path: doc.file_path || doc.file_url || `uploads/${doc.filename || doc.type}`,
+            name: displayName.slice(0, 200),
+            type: typeMapping[doc.type] || 'other',
+            file_path: doc.file_path || doc.file_url || null,
             file_size: doc.size || 102400,
-            mime_type: doc.mime_type || 'image/jpeg',
+            mime_type: doc.mime_type || 'application/octet-stream',
             status: 'verified',
             verified_by: approvedBy,
             verified_at: new Date(),

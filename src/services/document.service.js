@@ -26,6 +26,16 @@ class DocumentService {
       return 'id_proof';
     }
     if (
+      raw.includes('statement') ||
+      raw.includes('salary') ||
+      raw.includes('slip') ||
+      raw.includes('resume') ||
+      raw.includes('cv') ||
+      raw.includes('photo')
+    ) {
+      return 'other';
+    }
+    if (
       raw.includes('passbook') ||
       raw.includes('bank') ||
       raw.includes('cheque') ||
