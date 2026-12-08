@@ -149,31 +149,38 @@ class UploadService {
     return this._detectExtFromMagicBytes(buffer) || 'bin';
   }
 
-  /**
-   * Serve legacy .bin uploads with accurate Content-Type & optional Content-Disposition download filename
-   */
-  applyUploadHeaders(req, res) {
+  resolveLocalUploadMeta(rawPathOrUrl, requestedFilename, fallbackMime) {
     const extToMime = {
       jpg: 'image/jpeg',
+      jpeg: 'image/jpeg',
       png: 'image/png',
       pdf: 'application/pdf',
       gif: 'image/gif',
       webp: 'image/webp',
+      svg: 'image/svg+xml',
+      doc: 'application/msword',
+      docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
     };
 
-    let decodedPath = '';
-    try {
-      decodedPath = decodeURIComponent(req.path || '').replace(/^\/+/, '');
-    } catch {
-      decodedPath = (req.path || '').replace(/^\/+/, '');
+    let cleanRelative = String(rawPathOrUrl || '').trim();
+    const uploadsIdx = cleanRelative.indexOf('/uploads/');
+    if (uploadsIdx !== -1) {
+      cleanRelative = cleanRelative.slice(uploadsIdx + '/uploads/'.length);
     }
-    const uploadsRoot = path.resolve(this.baseUploadDir);
-    const resolvedFile = path.resolve(uploadsRoot, decodedPath);
-    if (!resolvedFile.startsWith(uploadsRoot + path.sep)) return;
-    if (!fs.existsSync(resolvedFile) || !fs.statSync(resolvedFile).isFile()) return;
+    cleanRelative = cleanRelative.split('?')[0].replace(/^\/+/, '');
+    try {
+      cleanRelative = decodeURIComponent(cleanRelative);
+    } catch {
+      // Keep raw relative path if percent-encoding is malformed
+    }
 
-    const isBinFile = resolvedFile.toLowerCase().endsWith('.bin');
-    const wantsDownload = req.query.download === '1' || req.query.download === 'true';
+    const uploadsRoot = path.resolve(this.baseUploadDir);
+    const resolvedFile = path.resolve(uploadsRoot, cleanRelative);
+    if (!resolvedFile.startsWith(uploadsRoot + path.sep)) return null;
+    if (!fs.existsSync(resolvedFile) || !fs.statSync(resolvedFile).isFile()) return null;
+
+    const fileExt = path.extname(resolvedFile).replace(/^\./, '').toLowerCase();
+    const isBinFile = fileExt === 'bin';
 
     let detectedExt = null;
     if (isBinFile) {
@@ -184,28 +191,50 @@ class UploadService {
         const bytesRead = fs.readSync(fd, header, 0, 16, 0);
         detectedExt = this._detectExtFromMagicBytes(header.slice(0, bytesRead));
       } catch {
-        // Fallback to static handler defaults
+        // Fallback to DB mime_type if available
       } finally {
         if (fd !== undefined) {
           try { fs.closeSync(fd); } catch {}
         }
       }
-      if (detectedExt && extToMime[detectedExt]) {
-        res.setHeader('Content-Type', extToMime[detectedExt]);
+    }
+
+    const mimeType =
+      (detectedExt && extToMime[detectedExt]) ||
+      extToMime[fileExt] ||
+      (fallbackMime && fallbackMime !== 'application/octet-stream' ? fallbackMime : null);
+
+    let safeName = path.basename(requestedFilename || path.basename(resolvedFile)).replace(/["\r\n]/g, '').trim() || path.basename(resolvedFile);
+    if (detectedExt) {
+      if (safeName.toLowerCase().endsWith('.bin')) {
+        safeName = `${safeName.slice(0, -4)}.${detectedExt}`;
+      } else if (!path.extname(safeName)) {
+        safeName = `${safeName}.${detectedExt}`;
       }
     }
 
-    if (wantsDownload || detectedExt) {
-      const rawName = typeof req.query.filename === 'string' ? req.query.filename : path.basename(resolvedFile);
-      let safeName = path.basename(rawName).replace(/["\r\n]/g, '').trim() || path.basename(resolvedFile);
-      if (detectedExt) {
-        if (safeName.toLowerCase().endsWith('.bin')) {
-          safeName = `${safeName.slice(0, -4)}.${detectedExt}`;
-        } else if (!path.extname(safeName)) {
-          safeName = `${safeName}.${detectedExt}`;
-        }
-      }
-      res.setHeader('Content-Disposition', `${wantsDownload ? 'attachment' : 'inline'}; filename="${safeName}"`);
+    return {
+      resolvedFile,
+      mimeType,
+      safeName,
+      isBinFile,
+      detectedExt,
+    };
+  }
+
+  /**
+   * Serve legacy .bin uploads with accurate Content-Type & optional Content-Disposition download filename
+   */
+  applyUploadHeaders(req, res) {
+    const meta = this.resolveLocalUploadMeta(req.path, typeof req.query.filename === 'string' ? req.query.filename : undefined);
+    if (!meta) return;
+
+    const wantsDownload = req.query.download === '1' || req.query.download === 'true';
+    if (meta.isBinFile && meta.mimeType) {
+      res.setHeader('Content-Type', meta.mimeType);
+    }
+    if (wantsDownload || meta.detectedExt) {
+      res.setHeader('Content-Disposition', `${wantsDownload ? 'attachment' : 'inline'}; filename="${meta.safeName}"`);
     }
   }
 

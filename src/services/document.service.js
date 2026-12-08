@@ -147,7 +147,8 @@ class DocumentService {
 
     // Non-admin can only view their own documents
     const employee = await Employee.findByPk(employeeId);
-    if (employee.role !== 'admin' && employee.role !== 'hr' && document.employee_id !== employeeId) {
+    const role = String(employee?.role || '').toLowerCase();
+    if (!['admin', 'super_admin', 'hr'].includes(role) && Number(document.employee_id) !== Number(employeeId)) {
       throw new AppError('Access denied', 403);
     }
 

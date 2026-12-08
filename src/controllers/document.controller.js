@@ -1,4 +1,5 @@
 const documentService = require('../services/document.service');
+const uploadService = require('../services/upload.service');
 const { success, paginated } = require('../utils/response');
 const logger = require('../utils/logger');
 
@@ -211,6 +212,58 @@ class DocumentController {
       return success(res, 'Document deleted', null, 200);
     } catch (err) {
       logger.error(`Delete document error: ${err.message}`);
+      return next(err);
+    }
+  }
+
+  async downloadOrViewDocument(req, res, next) {
+    try {
+      const { id } = req.params;
+      const doc = await documentService.getDocumentById(id, req.employee.id);
+      const wantsDownload = req.query.download === '1' || req.query.download === 'true';
+
+      if (doc.file_path && doc.file_path.includes('/uploads/')) {
+        const meta = uploadService.resolveLocalUploadMeta(doc.file_path, doc.name, doc.mime_type);
+        if (meta) {
+          if (meta.mimeType) res.setHeader('Content-Type', meta.mimeType);
+          res.setHeader('Content-Disposition', `${wantsDownload ? 'attachment' : 'inline'}; filename="${meta.safeName}"`);
+          res.setHeader('Cache-Control', 'private, max-age=300');
+          return res.sendFile(meta.resolvedFile);
+        }
+      }
+
+      if (doc.file_path && (doc.file_path.startsWith('http://') || doc.file_path.startsWith('https://'))) {
+        return res.redirect(doc.file_path);
+      }
+
+      return res.status(404).json({ success: false, message: 'Document file not found on storage' });
+    } catch (err) {
+      logger.error(`Serve document file error: ${err.message}`);
+      return next(err);
+    }
+  }
+
+  async serveUploadFile(req, res, next) {
+    try {
+      const targetUrl = String(req.query.url || '');
+      const wantsDownload = req.query.download === '1' || req.query.download === 'true';
+      const requestedFilename = typeof req.query.filename === 'string' ? req.query.filename : undefined;
+
+      if (!targetUrl.includes('/uploads/')) {
+        return res.status(400).json({ success: false, message: 'Invalid upload file reference' });
+      }
+
+      const meta = uploadService.resolveLocalUploadMeta(targetUrl, requestedFilename);
+      if (!meta) {
+        return res.status(404).json({ success: false, message: 'Uploaded file not found' });
+      }
+
+      if (meta.mimeType) res.setHeader('Content-Type', meta.mimeType);
+      res.setHeader('Content-Disposition', `${wantsDownload ? 'attachment' : 'inline'}; filename="${meta.safeName}"`);
+      res.setHeader('Cache-Control', 'private, max-age=300');
+      return res.sendFile(meta.resolvedFile);
+    } catch (err) {
+      logger.error(`Serve upload file error: ${err.message}`);
       return next(err);
     }
   }

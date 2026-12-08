@@ -47,7 +47,9 @@ router.post('/upload/:employeeId', requirePermission('employees:update'), upload
 
 router.post('/upload/multiple/:employeeId', requirePermission('employees:update'), upload.array('files', 10), documentController.uploadMultipleDocumentsForEmployee);
 
+router.get('/serve-upload', requirePermission('employees:read'), documentController.serveUploadFile);
 router.get('/my/:id', documentController.getDocumentById);
+router.get('/:id/file', documentController.downloadOrViewDocument);
 
 // Admin/HR routes
 router.get('/employee/:employeeId', selfOrAdmin(), documentController.getEmployeeDocuments);
