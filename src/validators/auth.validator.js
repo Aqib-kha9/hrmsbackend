@@ -12,8 +12,8 @@ const loginSchema = Joi.object({
 });
 
 const registerSchema = Joi.object({
-  // ── Core identity (required) ──
-  emp_code: Joi.string().max(20).required(),
+  // ── Core identity (required except emp_code which backend auto-generates if omitted) ──
+  emp_code: Joi.string().max(20).optional().allow('', null),
   name: Joi.string().max(100).required(),
   email: Joi.string().email().max(150).required(),
   phone: Joi.string().max(20).optional().allow(null, ''),

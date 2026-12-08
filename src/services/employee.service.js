@@ -134,6 +134,41 @@ class EmployeeService {
     if (typeof updateData.pan_number === 'string') {
       updateData.pan_number = updateData.pan_number.trim().toUpperCase() || null;
     }
+    if (typeof updateData.aadhaar_number === 'string') {
+      updateData.aadhaar_number = updateData.aadhaar_number.trim().replace(/\s/g, '') || null;
+    }
+    if (typeof updateData.gender === 'string' && updateData.gender.trim()) {
+      updateData.gender = updateData.gender.trim().toLowerCase();
+    }
+    if (typeof updateData.marital_status === 'string' && updateData.marital_status.trim()) {
+      updateData.marital_status = updateData.marital_status.trim().toLowerCase();
+    }
+
+    // Check PAN and Aadhaar uniqueness when updated to non-empty values
+    if (updateData.pan_number && updateData.pan_number !== employee.pan_number) {
+      const existingPan = await Employee.findOne({
+        where: {
+          pan_number: updateData.pan_number,
+          id: { [Op.ne]: employeeId },
+        },
+        attributes: ['id', 'emp_code', 'name'],
+      });
+      if (existingPan) {
+        throw new AppError(`PAN ${updateData.pan_number} is already registered to ${existingPan.name} (${existingPan.emp_code}).`, 409);
+      }
+    }
+    if (updateData.aadhaar_number && updateData.aadhaar_number !== employee.aadhaar_number) {
+      const existingAadhaar = await Employee.findOne({
+        where: {
+          aadhaar_number: updateData.aadhaar_number,
+          id: { [Op.ne]: employeeId },
+        },
+        attributes: ['id', 'emp_code', 'name'],
+      });
+      if (existingAadhaar) {
+        throw new AppError(`Aadhaar ending in ${updateData.aadhaar_number.slice(-4)} is already registered to ${existingAadhaar.name} (${existingAadhaar.emp_code}).`, 409);
+      }
+    }
 
     // Validate and allow updating emp_code with strict uniqueness check (Req 2.2)
     if (updateData.emp_code && updateData.emp_code.trim().toUpperCase() !== employee.emp_code) {
@@ -492,7 +527,9 @@ class EmployeeService {
         hra_applicable: hraApplicable,
         pf_applicable: salaryData.pf_applicable !== false,
         pf_ceiling: salaryData.pf_ceiling || false,
+        pf_contribution_mode: salaryData.pf_contribution_mode || 'shared',
         esic_applicable: salaryData.esic_applicable || false,
+        esic_contribution_mode: salaryData.esic_contribution_mode || 'shared',
       }, { transaction: t });
     });
 

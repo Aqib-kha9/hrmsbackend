@@ -300,7 +300,10 @@ class EmployeeController {
 
       // Sheet 1: Employee Onboarding Master (Complete Profile, KYC & Statutory Details)
       const empRows = employees.map((emp, index) => {
-        const struct = (emp.salaryStructures && emp.salaryStructures[0]) || {};
+        const sortedStructs = Array.isArray(emp.salaryStructures)
+          ? [...emp.salaryStructures].sort((a, b) => (b.id || 0) - (a.id || 0))
+          : [];
+        const struct = sortedStructs.find((s) => s.effective_to == null) || sortedStructs[0] || {};
         const matchedInv = invMap[emp.email?.trim().toLowerCase()] || invMap[emp.phone?.trim()] || {};
         const sub = (matchedInv.submitted_data && typeof matchedInv.submitted_data === 'object') ? matchedInv.submitted_data : {};
         const docs = typeof emp.documents === 'object' && emp.documents ? emp.documents : {};
@@ -340,7 +343,7 @@ class EmployeeController {
           'PF Number': emp.pf_number || sub.pf_number || '',
           'ESIC IP Number': emp.esic_number || sub.esic_number || sub.esi_number || '',
           'PF Applicable': (emp.pf_applicable !== false) ? 'Yes' : 'No',
-          'ESIC Applicable': (emp.esic_applicable !== false) ? 'Yes' : 'No',
+          'ESIC Applicable': emp.esic_applicable ? 'Yes' : 'No',
           'Bank Name': emp.bank_name || sub.bank_name || '',
           'Account Number': emp.bank_account_number ? String(emp.bank_account_number) : (sub.bank_account_number ? String(sub.bank_account_number) : ''),
           'IFSC Code': emp.ifsc_code || sub.ifsc_code || '',

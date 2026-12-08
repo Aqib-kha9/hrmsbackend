@@ -153,6 +153,10 @@ class OnboardingInvitationService {
       throw new AppError('This onboarding link has already been completed and approved.', 400);
     }
 
+    if (invite.status === 'rejected') {
+      throw new AppError('This onboarding invitation has been revoked. Please contact HR.', 400);
+    }
+
     if (new Date(invite.expires_at) < new Date()) {
       invite.status = 'expired';
       await invite.save();
@@ -191,6 +195,10 @@ class OnboardingInvitationService {
       throw new AppError('This profile is already approved and active', 400);
     }
 
+    if (invite.status === 'rejected') {
+      throw new AppError('This onboarding invitation has been revoked. Please contact HR.', 400);
+    }
+
     // Early validation: Check if PAN or Aadhaar is already registered to an employee
     const panClean = (submissionData.pan_number || submissionData.pan || '').trim().toUpperCase();
     if (panClean) {
@@ -206,7 +214,7 @@ class OnboardingInvitationService {
       }
     }
 
-    const aadhaarClean = (submissionData.aadhaar_number || submissionData.aadhaar || '').trim();
+    const aadhaarClean = (submissionData.aadhaar_number || submissionData.aadhaar || '').trim().replace(/\s/g, '');
     if (aadhaarClean && aadhaarClean.length === 12) {
       const existingAadhaarEmp = await Employee.findOne({
         where: { aadhaar_number: aadhaarClean },
@@ -229,7 +237,7 @@ class OnboardingInvitationService {
 
         if (doc.data_url && typeof doc.data_url === 'string') {
           try {
-            const matches = doc.data_url.match(/^data:([A-Za-z-+\/]+);base64,(.+)$/);
+            const matches = doc.data_url.match(/^data:([A-Za-z0-9.+_-]+\/[A-Za-z0-9.+_-]+)(?:;[^;,]+)*;base64,(.+)$/);
             if (matches && matches.length === 3) {
               const mimeType = matches[1];
               const base64Data = matches[2];
@@ -242,6 +250,7 @@ class OnboardingInvitationService {
               const uploadRes = await uploadService.uploadFile(buffer, {
                 folder: `hrms/onboarding/${invite.id}`,
                 format: ext,
+                resourceType: mimeType.startsWith('image/') ? 'image' : 'raw',
               });
               fileUrl = uploadRes.secure_url || uploadRes.url || uploadRes.public_id;
               filePath = uploadRes.secure_url || uploadRes.url || uploadRes.public_id;
