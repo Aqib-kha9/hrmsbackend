@@ -98,7 +98,7 @@ class AuthService {
         name: employee.name,
         email: employee.email,
         phone: employee.phone,
-        role: employee.roleDetails?.name || employee.role,
+        role: (employee.roleDetails?.name || employee.role || 'employee').toLowerCase(),
         role_id: employee.role_id,
         permissions,
         role_details: employee.roleDetails ? {
@@ -723,7 +723,7 @@ class AuthService {
       name: employee.name,
       email: employee.email,
       phone: employee.phone,
-      role: employee.roleDetails?.name || employee.role,
+      role: (employee.roleDetails?.name || employee.role || 'employee').toLowerCase(),
       role_id: employee.role_id,
       permissions,
       role_details: employee.roleDetails ? {
