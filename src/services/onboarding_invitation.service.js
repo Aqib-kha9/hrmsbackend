@@ -175,6 +175,109 @@ class OnboardingInvitationService {
       fixed_gross: invite.fixed_gross,
       status: invite.status,
       expires_at: invite.expires_at,
+      draft_data: invite.submitted_data || null,
+    };
+  }
+
+  /**
+   * Process candidate uploaded docs: upload new base64 data URLs and preserve existing URLs.
+   */
+  async _processUploadedDocs(inviteId, uploadedDocs) {
+    const processedDocs = [];
+    if (!Array.isArray(uploadedDocs)) return processedDocs;
+
+    for (const doc of uploadedDocs) {
+      if (!doc) continue;
+      let fileUrl = doc.file_url || null;
+      let filePath = doc.file_path || null;
+
+      if (doc.data_url && typeof doc.data_url === 'string') {
+        try {
+          const matches = doc.data_url.match(/^data:([A-Za-z0-9.+_-]+\/[A-Za-z0-9.+_-]+)(?:;[^;,]+)*;base64,(.+)$/);
+          if (matches && matches.length === 3) {
+            const mimeType = matches[1];
+            const base64Data = matches[2];
+            const buffer = Buffer.from(base64Data, 'base64');
+            let ext = mimeType.split('/')[1] || 'bin';
+            if (ext === 'jpeg') ext = 'jpg';
+            if (doc.filename && doc.filename.includes('.')) {
+              ext = doc.filename.split('.').pop();
+            }
+            const uploadRes = await uploadService.uploadFile(buffer, {
+              folder: `hrms/onboarding/${inviteId}`,
+              format: ext,
+              resourceType: mimeType.startsWith('image/') ? 'image' : 'raw',
+            });
+            fileUrl = uploadRes.secure_url || uploadRes.url || uploadRes.public_id;
+            filePath = uploadRes.secure_url || uploadRes.url || uploadRes.public_id;
+          }
+        } catch (uploadErr) {
+          logger.warn(`Failed to save uploaded doc ${doc.filename}: ${uploadErr.message}`);
+        }
+      }
+
+      processedDocs.push({
+        type: doc.type,
+        filename: doc.filename,
+        size: doc.size,
+        mime_type: doc.mime_type || null,
+        file_url: fileUrl,
+        file_path: filePath,
+      });
+    }
+
+    return processedDocs;
+  }
+
+  /**
+   * Candidate saves a partial draft without finalizing submission (keeps status = 'pending')
+   */
+  async saveDraft(token, draftData = {}) {
+    const invite = await OnboardingInvitation.findOne({ where: { token } });
+    if (!invite) throw new AppError('Invalid invitation link', 404);
+
+    if (new Date(invite.expires_at) < new Date()) {
+      invite.status = 'expired';
+      await invite.save();
+      throw new AppError('This onboarding link has expired', 410);
+    }
+
+    if (invite.status === 'approved') {
+      throw new AppError('This profile is already approved and active', 400);
+    }
+
+    if (invite.status === 'rejected') {
+      throw new AppError('This onboarding invitation has been revoked. Please contact HR.', 400);
+    }
+
+    if (invite.status === 'submitted') {
+      throw new AppError('This onboarding form has already been submitted for HR review.', 400);
+    }
+
+    const processedDocs = await this._processUploadedDocs(invite.id, draftData.uploaded_docs);
+    const cleanDraftData = { ...draftData };
+    cleanDraftData.uploaded_docs = processedDocs;
+
+    const prevData = (invite.submitted_data && typeof invite.submitted_data === 'object')
+      ? invite.submitted_data
+      : {};
+
+    invite.submitted_data = {
+      ...prevData,
+      ...cleanDraftData,
+      is_draft: true,
+      draft_saved_at: new Date().toISOString(),
+    };
+    await invite.save();
+
+    logger.info(`Draft saved for onboarding invitation ${invite.id} (${invite.email})`);
+
+    return {
+      success: true,
+      message: 'Draft saved successfully. You can resume later using the same link.',
+      status: invite.status,
+      draft_saved_at: invite.submitted_data.draft_saved_at,
+      uploaded_docs: processedDocs,
     };
   }
 
@@ -228,55 +331,16 @@ class OnboardingInvitationService {
       }
     }
 
-    // Process uploaded documents if base64 data_url is provided
-    let processedDocs = [];
-    if (Array.isArray(submissionData.uploaded_docs)) {
-      for (const doc of submissionData.uploaded_docs) {
-        let fileUrl = doc.file_url || null;
-        let filePath = doc.file_path || null;
-
-        if (doc.data_url && typeof doc.data_url === 'string') {
-          try {
-            const matches = doc.data_url.match(/^data:([A-Za-z0-9.+_-]+\/[A-Za-z0-9.+_-]+)(?:;[^;,]+)*;base64,(.+)$/);
-            if (matches && matches.length === 3) {
-              const mimeType = matches[1];
-              const base64Data = matches[2];
-              const buffer = Buffer.from(base64Data, 'base64');
-              let ext = mimeType.split('/')[1] || 'bin';
-              if (ext === 'jpeg') ext = 'jpg';
-              if (doc.filename && doc.filename.includes('.')) {
-                ext = doc.filename.split('.').pop();
-              }
-              const uploadRes = await uploadService.uploadFile(buffer, {
-                folder: `hrms/onboarding/${invite.id}`,
-                format: ext,
-                resourceType: mimeType.startsWith('image/') ? 'image' : 'raw',
-              });
-              fileUrl = uploadRes.secure_url || uploadRes.url || uploadRes.public_id;
-              filePath = uploadRes.secure_url || uploadRes.url || uploadRes.public_id;
-            }
-          } catch (uploadErr) {
-            logger.warn(`Failed to save uploaded doc ${doc.filename}: ${uploadErr.message}`);
-          }
-        }
-
-        processedDocs.push({
-          type: doc.type,
-          filename: doc.filename,
-          size: doc.size,
-          mime_type: doc.mime_type || null,
-          file_url: fileUrl,
-          file_path: filePath,
-        });
-      }
-    }
+    // Process uploaded documents (uploads new base64 data_url items and keeps already-saved draft URLs)
+    const processedDocs = await this._processUploadedDocs(invite.id, submissionData.uploaded_docs);
 
     // Save submitted payload without raw base64 data_url to protect MySQL sort memory
     const cleanSubmissionData = { ...submissionData };
-    cleanSubmissionData.uploaded_docs = processedDocs.length > 0 ? processedDocs : (submissionData.uploaded_docs || []);
+    cleanSubmissionData.uploaded_docs = processedDocs;
 
     invite.submitted_data = {
       ...cleanSubmissionData,
+      is_draft: false,
       submitted_at: new Date().toISOString(),
     };
     invite.status = 'submitted';
@@ -323,6 +387,10 @@ class OnboardingInvitationService {
 
     if (invite.status === 'approved') {
       throw new AppError('Invitation already approved', 400);
+    }
+
+    if (invite.status !== 'submitted') {
+      throw new AppError('Candidate has not submitted their final onboarding form yet.', 400);
     }
 
     const data = invite.submitted_data;

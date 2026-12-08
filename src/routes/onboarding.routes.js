@@ -7,6 +7,7 @@ const letterController = require('../controllers/letter.controller');
 
 // ── Public Routes (for prospective candidates completing self-onboarding) ──
 router.get('/public/validate/:token', onboardingInvitationController.validateToken);
+router.post('/public/draft/:token', onboardingInvitationController.saveDraft);
 router.post('/public/submit/:token', onboardingInvitationController.submitSelfOnboarding);
 
 // ── Protected Admin/HR Routes ──

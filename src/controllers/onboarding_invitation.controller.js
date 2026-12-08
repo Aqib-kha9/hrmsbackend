@@ -39,6 +39,18 @@ class OnboardingInvitationController {
     }
   }
 
+  // ── Public: Save candidate self-onboarding draft (keeps status as pending) ──
+  async saveDraft(req, res, next) {
+    try {
+      const { token } = req.params;
+      const result = await onboardingInvitationService.saveDraft(token, req.body);
+      return success(res, result.message, result, 200);
+    } catch (err) {
+      logger.error(`Save self-onboarding draft error: ${err.message}`);
+      return next(err);
+    }
+  }
+
   // ── Public: Candidate self-submits details ──
   async submitSelfOnboarding(req, res, next) {
     try {
