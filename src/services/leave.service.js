@@ -4,6 +4,7 @@ const { Op } = require('sequelize');
 const logger = require('../utils/logger');
 const { PAGINATION } = require('../utils/constants');
 const notificationService = require('./notification.service');
+const approvalMatrixService = require('./approval_matrix.service');
 
 const DEFAULT_LEAVE_POLICY = {
   pl: {
@@ -505,6 +506,13 @@ class LeaveService {
       throw new AppError('You already have an active leave request covering this period', 409);
     }
 
+    const applicant = await Employee.findByPk(employeeId, {
+      attributes: ['id', 'name', 'department', 'hr_manager'],
+    });
+    const chainInfo = await approvalMatrixService.resolveApprovalChain('leave', applicant, {
+      days: reqDuration,
+    });
+
     const leaveRequest = await LeaveRequest.create({
       employee_id: employeeId,
       leave_type: normalizedType,
@@ -516,7 +524,23 @@ class LeaveService {
       status: 'pending',
       is_paid: normalizedType !== 'lwp',
       payroll_treatment: 'pending',
+      current_level: 1,
+      total_levels: chainInfo.totalLevels,
+      approval_chain: chainInfo.steps,
+      next_approver_role: chainInfo.firstStep?.role_name || null,
+      next_approver_id: chainInfo.firstStep?.employee_id || null,
     });
+
+    if (chainInfo.firstStep?.employee_id) {
+      notificationService.createNotification(
+        chainInfo.firstStep.employee_id,
+        'Leave Approval Required (Level 1)',
+        `${applicant?.name || 'An employee'} applied for ${normalizedType.toUpperCase()} leave (${reqDuration} day(s)). Pending ${chainInfo.firstStep.label}.`,
+        'info',
+        'leave',
+        '/leave'
+      ).catch(() => {});
+    }
 
     logger.info(`Employee ID ${employeeId} applied for ${normalizedType.toUpperCase()} leave (${reqDuration} day(s))${isAdminOnBehalf ? ' [by admin]' : ''}`);
     return leaveRequest;
@@ -548,8 +572,10 @@ class LeaveService {
       offset: parseInt(offset),
     });
 
+    const enrichedRows = await approvalMatrixService.attachLogs('leave', rows);
+
     return {
-      data: rows,
+      data: enrichedRows,
       pagination: {
         page: parseInt(page),
         limit: parseInt(limit),
@@ -955,8 +981,10 @@ class LeaveService {
       offset: parseInt(offset),
     });
 
+    const enrichedRows = await approvalMatrixService.attachLogs('leave', rows);
+
     return {
-      data: rows,
+      data: enrichedRows,
       pagination: {
         page: parseInt(page),
         limit: parseInt(limit),
@@ -967,7 +995,7 @@ class LeaveService {
   }
 
   /**
-   * Approve or reject a leave request (Req 2.6 & Req 10).
+   * Approve or reject a leave request (Req 2.6, Req 10 & Multi-Level Approval Matrix).
    */
   async approveLeaveRequest(requestId, action, remarks, approvedBy, payrollTreatment = null) {
     const request = await LeaveRequest.findByPk(requestId);
@@ -981,6 +1009,37 @@ class LeaveService {
       throw new AppError('Action must be either "approved" or "rejected"', 400);
     }
 
+    const stepResult = await approvalMatrixService.processLevelAction({
+      module: 'leave',
+      record: request,
+      action,
+      approverId: approvedBy,
+      remarks: remarks || '',
+    });
+
+    if (!stepResult.isFinal) {
+      await request.update({
+        current_level: stepResult.nextLevel,
+        next_approver_role: stepResult.nextStep?.role_name || null,
+        next_approver_id: stepResult.nextStep?.employee_id || null,
+        remarks: remarks || request.remarks || '',
+      });
+
+      if (stepResult.nextStep?.employee_id) {
+        notificationService.createNotification(
+          stepResult.nextStep.employee_id,
+          `Leave Approval Required (Level ${stepResult.nextLevel})`,
+          `Leave request #${request.id} passed ${stepResult.completedLabel} and awaits your Level ${stepResult.nextLevel} approval.`,
+          'info',
+          'leave',
+          '/leave'
+        ).catch(() => {});
+      }
+
+      logger.info(`Leave request ${requestId} approved at level ${stepResult.completedLevel} by ${approvedBy}; advancing to level ${stepResult.nextLevel}`);
+      return request;
+    }
+
     const treatment = payrollTreatment || (action === 'approved' ? (request.leave_type === 'lwp' ? 'unpaid' : 'adjusted_balance') : 'pending');
 
     await request.update({
@@ -990,6 +1049,8 @@ class LeaveService {
       remarks: remarks || '',
       payroll_treatment: treatment,
       is_paid: treatment !== 'unpaid',
+      next_approver_role: null,
+      next_approver_id: null,
     });
 
     // If approved and adjusted against balance, deduct from respective category (PL, EL, CL, Comp-Off)

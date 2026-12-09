@@ -82,7 +82,10 @@ class LeaveController {
       const { action, remarks, payroll_treatment } = req.body;
       const approvedBy = req.employee.id;
       const result = await leaveService.approveLeaveRequest(id, action, remarks, approvedBy, payroll_treatment);
-      return success(res, `Leave request ${action} successfully`, result, 200);
+      const msg = action === 'approved' && result.status === 'pending'
+        ? `Leave approved for Level ${Math.max(1, (result.current_level || 2) - 1)} and forwarded to ${result.next_approver_role || 'next approver'}`
+        : `Leave request ${action} successfully`;
+      return success(res, msg, result, 200);
     } catch (err) {
       logger.error(`Approve leave request error: ${err.message}`);
       return next(err);

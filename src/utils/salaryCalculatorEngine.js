@@ -12,22 +12,86 @@ function round2(val) {
   return Math.round((Number(val) + Number.EPSILON) * 100) / 100;
 }
 
+const STATE_ALIASES = {
+  MP: ['MP', 'MADHYA PRADESH', 'INDORE', 'BHOPAL', 'JBP', 'JABALPUR', 'GWALIOR', 'UJJAIN'],
+  UP: ['UP', 'UTTAR PRADESH', 'LUCKNOW', 'NOIDA', 'KANPUR', 'GHAZIABAD', 'VARANASI', 'AGRA'],
+  MH: ['MH', 'MAHARASHTRA', 'NAGPUR', 'MUMBAI', 'PUNE', 'THANE', 'NASHIK'],
+  RJ: ['RJ', 'RAJASTHAN', 'RAJSTHAN', 'JAIPUR', 'UDAIPUR', 'JODHPUR', 'KOTA'],
+  DL: ['DL', 'DELHI', 'NEW DELHI', 'NCR'],
+  HR: ['HR', 'HARYANA', 'GURUGRAM', 'GURGAON', 'FARIDABAD', 'MANESAR'],
+  KA: ['KA', 'KARNATAKA', 'BENGALURU', 'BANGALORE', 'MYSURU'],
+  GJ: ['GJ', 'GUJARAT', 'AHMEDABAD', 'SURAT', 'VADODARA', 'RAJKOT'],
+  TN: ['TN', 'TAMIL NADU', 'CHENNAI', 'COIMBATORE', 'MADURAI'],
+  TS: ['TS', 'TG', 'TELANGANA', 'HYDERABAD'],
+  WB: ['WB', 'WEST BENGAL', 'KOLKATA'],
+};
+
+const METRO_CITIES = new Set(['MUMBAI', 'DELHI', 'NEW DELHI', 'KOLKATA', 'CHENNAI', 'BENGALURU', 'BANGALORE', 'HYDERABAD', 'PUNE', 'AHMEDABAD', 'GURUGRAM', 'NOIDA']);
+
+function resolveStateAliases(stateInput = '') {
+  const clean = String(stateInput || '').trim().toUpperCase();
+  if (!clean) return [];
+  for (const [code, aliases] of Object.entries(STATE_ALIASES)) {
+    if (aliases.includes(clean) || aliases.some((a) => clean.includes(a))) {
+      return [code, ...aliases];
+    }
+  }
+  return [clean];
+}
+
+function isMetroLocation(locationOrCity = '') {
+  const clean = String(locationOrCity || '').trim().toUpperCase();
+  if (!clean) return false;
+  for (const city of METRO_CITIES) {
+    if (clean.includes(city)) return true;
+  }
+  return false;
+}
+
 /**
  * Standard Professional Tax slabs lookup (Fallback if DB slabs not provided)
  */
 const DEFAULT_PT_SLABS = [
   // Madhya Pradesh
-  { state: 'Madhya Pradesh', stateShort: 'MP', gender: 'All', from: 0, to: 18750, monthly: 0 },
-  { state: 'Madhya Pradesh', stateShort: 'MP', gender: 'All', from: 18751, to: 25000, monthly: 125 },
-  { state: 'Madhya Pradesh', stateShort: 'MP', gender: 'All', from: 25001, to: 33333, monthly: 166.67 },
-  { state: 'Madhya Pradesh', stateShort: 'MP', gender: 'All', from: 33334, to: Infinity, monthly: 208.33 },
+  { state: 'Madhya Pradesh', stateShort: 'MP', is_applicable: true, gender: 'All', from: 0, to: 18750, monthly: 0 },
+  { state: 'Madhya Pradesh', stateShort: 'MP', is_applicable: true, gender: 'All', from: 18751, to: 25000, monthly: 125 },
+  { state: 'Madhya Pradesh', stateShort: 'MP', is_applicable: true, gender: 'All', from: 25001, to: 33333, monthly: 166.67 },
+  { state: 'Madhya Pradesh', stateShort: 'MP', is_applicable: true, gender: 'All', from: 33334, to: Infinity, monthly: 208.33 },
 
   // Maharashtra
-  { state: 'Maharashtra', stateShort: 'MH', gender: 'Male', from: 0, to: 7500, monthly: 0 },
-  { state: 'Maharashtra', stateShort: 'MH', gender: 'Male', from: 7501, to: 10000, monthly: 175 },
-  { state: 'Maharashtra', stateShort: 'MH', gender: 'Male', from: 10001, to: Infinity, monthly: 208.33 },
-  { state: 'Maharashtra', stateShort: 'MH', gender: 'Female', from: 0, to: 25000, monthly: 0 },
-  { state: 'Maharashtra', stateShort: 'MH', gender: 'Female', from: 25001, to: Infinity, monthly: 208.33 },
+  { state: 'Maharashtra', stateShort: 'MH', is_applicable: true, gender: 'Male', from: 0, to: 7500, monthly: 0 },
+  { state: 'Maharashtra', stateShort: 'MH', is_applicable: true, gender: 'Male', from: 7501, to: 10000, monthly: 175 },
+  { state: 'Maharashtra', stateShort: 'MH', is_applicable: true, gender: 'Male', from: 10001, to: Infinity, monthly: 208.33 },
+  { state: 'Maharashtra', stateShort: 'MH', is_applicable: true, gender: 'Female', from: 0, to: 25000, monthly: 0 },
+  { state: 'Maharashtra', stateShort: 'MH', is_applicable: true, gender: 'Female', from: 25001, to: Infinity, monthly: 208.33 },
+
+  // Karnataka
+  { state: 'Karnataka', stateShort: 'KA', is_applicable: true, gender: 'All', from: 0, to: 24999, monthly: 0 },
+  { state: 'Karnataka', stateShort: 'KA', is_applicable: true, gender: 'All', from: 25000, to: Infinity, monthly: 200 },
+
+  // Gujarat
+  { state: 'Gujarat', stateShort: 'GJ', is_applicable: true, gender: 'All', from: 0, to: 12000, monthly: 0 },
+  { state: 'Gujarat', stateShort: 'GJ', is_applicable: true, gender: 'All', from: 12001, to: Infinity, monthly: 200 },
+
+  // Telangana
+  { state: 'Telangana', stateShort: 'TS', is_applicable: true, gender: 'All', from: 0, to: 15000, monthly: 0 },
+  { state: 'Telangana', stateShort: 'TS', is_applicable: true, gender: 'All', from: 15001, to: 20000, monthly: 150 },
+  { state: 'Telangana', stateShort: 'TS', is_applicable: true, gender: 'All', from: 20001, to: Infinity, monthly: 200 },
+
+  // Tamil Nadu
+  { state: 'Tamil Nadu', stateShort: 'TN', is_applicable: true, gender: 'All', from: 0, to: 21000, monthly: 0 },
+  { state: 'Tamil Nadu', stateShort: 'TN', is_applicable: true, gender: 'All', from: 21001, to: 30000, monthly: 31 },
+  { state: 'Tamil Nadu', stateShort: 'TN', is_applicable: true, gender: 'All', from: 30001, to: 45000, monthly: 85 },
+  { state: 'Tamil Nadu', stateShort: 'TN', is_applicable: true, gender: 'All', from: 45001, to: 60000, monthly: 127 },
+  { state: 'Tamil Nadu', stateShort: 'TN', is_applicable: true, gender: 'All', from: 60001, to: 75000, monthly: 171 },
+  { state: 'Tamil Nadu', stateShort: 'TN', is_applicable: true, gender: 'All', from: 75001, to: Infinity, monthly: 208.33 },
+
+  // West Bengal
+  { state: 'West Bengal', stateShort: 'WB', is_applicable: true, gender: 'All', from: 0, to: 10000, monthly: 0 },
+  { state: 'West Bengal', stateShort: 'WB', is_applicable: true, gender: 'All', from: 10001, to: 15000, monthly: 110 },
+  { state: 'West Bengal', stateShort: 'WB', is_applicable: true, gender: 'All', from: 15001, to: 25000, monthly: 130 },
+  { state: 'West Bengal', stateShort: 'WB', is_applicable: true, gender: 'All', from: 25001, to: 40000, monthly: 150 },
+  { state: 'West Bengal', stateShort: 'WB', is_applicable: true, gender: 'All', from: 40001, to: Infinity, monthly: 200 },
 ];
 
 /**
@@ -35,18 +99,22 @@ const DEFAULT_PT_SLABS = [
  */
 function calculateProfessionalTax(monthlyGross, state = 'MP', gender = 'All', customSlabs = null) {
   if (!state) return 0;
-  const cleanState = state.trim().toUpperCase();
+  const aliases = resolveStateAliases(state);
   const cleanGender = (gender || 'All').trim().toLowerCase();
-  const slabs = customSlabs || DEFAULT_PT_SLABS;
+  const slabs = Array.isArray(customSlabs) && customSlabs.length > 0 ? customSlabs : DEFAULT_PT_SLABS;
 
   const gross = Number(monthlyGross) || 0;
 
-  // Filter slabs for this state
-  const stateSlabs = slabs.filter((s) => {
-    const sName = (s.state || '').toUpperCase();
-    const sShort = (s.state_short || s.stateShort || '').toUpperCase();
-    return sName === cleanState || sShort === cleanState || cleanState.includes(sShort);
-  });
+  // Support legacy flat SystemSetting slabs that have no `state` field
+  const hasStateTaggedSlabs = slabs.some((s) => s.state || s.state_short || s.stateShort);
+  let stateSlabs = slabs;
+  if (hasStateTaggedSlabs) {
+    stateSlabs = slabs.filter((s) => {
+      const sName = (s.state || '').toUpperCase().trim();
+      const sShort = (s.state_short || s.stateShort || '').toUpperCase().trim();
+      return aliases.includes(sName) || (sShort && aliases.includes(sShort));
+    });
+  }
 
   if (!stateSlabs || stateSlabs.length === 0) {
     return 0; // State without PT (DL, HR, UP, RJ, etc.)
@@ -54,21 +122,88 @@ function calculateProfessionalTax(monthlyGross, state = 'MP', gender = 'All', cu
 
   // Find matching bracket
   for (const slab of stateSlabs) {
+    if (slab.is_applicable === false) continue;
     const slabGender = (slab.gender || 'All').toLowerCase();
     const genderMatches = slabGender === 'all' || slabGender === cleanGender;
     if (!genderMatches) continue;
 
     const from = Number(slab.salary_from ?? slab.from ?? 0);
-    const to = slab.salary_to === null || slab.salary_to === undefined || slab.to === Infinity
+    const rawTo = slab.salary_to !== undefined ? slab.salary_to : slab.to;
+    const to = (rawTo === null || rawTo === undefined || rawTo === Infinity)
       ? Infinity
-      : Number(slab.salary_to ?? slab.to);
+      : Number(rawTo);
+    const checkGross = Math.round(gross);
 
-    if (gross >= from && gross <= to) {
-      return Number(slab.monthly_tax ?? slab.monthly ?? 0);
+    if (checkGross >= from && checkGross <= to) {
+      return Number(slab.monthly_tax ?? slab.monthly ?? slab.amount ?? 0);
     }
   }
 
   return 0;
+}
+
+/**
+ * Validate salary structure against Government Statutory Rules
+ */
+function validateSalaryCompliance({
+  ctcMonthly = 0,
+  grossMonthly = 0,
+  basicMonthly = 0,
+  hraMonthly = 0,
+  specialMonthly = 0,
+  minimumWageMonthly = 0,
+  isMetro = false,
+  hraApplicable = true,
+  pfApplicable = false,
+  esicApplicable = false,
+  esicWageLimit = 21000,
+  state = 'MP',
+  ptApplicable = true,
+  ptMonthly = 0,
+}) {
+  const issues = [];
+  const warnings = [];
+
+  // 1. Wage Code 50% Rule: Basic must be >= 50% of CTC (or Gross when CTC unavailable)
+  const referenceBase = ctcMonthly > 0 ? ctcMonthly : grossMonthly;
+  const fiftyPctFloor = round2(referenceBase * 0.50);
+  if (referenceBase > 0 && basicMonthly + 1 < fiftyPctFloor) {
+    issues.push(`Basic Salary (₹${round2(basicMonthly)}) is below 50% of Total CTC (₹${fiftyPctFloor}) under Wage Code rules.`);
+  }
+
+  // 2. Minimum Wage Floor Rule
+  if (minimumWageMonthly > 0 && basicMonthly + 1 < minimumWageMonthly) {
+    issues.push(`Basic Salary (₹${round2(basicMonthly)}) is below ${state} statutory Minimum Wage floor (₹${round2(minimumWageMonthly)}).`);
+  }
+
+  // 3. Positive Balancing Special Allowance Rule
+  if (specialMonthly < -0.5) {
+    issues.push(`CTC / Gross is insufficient to cover Basic + HRA + statutory benefits (Special Allowance is negative: ₹${round2(specialMonthly)}).`);
+  }
+
+  // 4. HRA Metro (50%) vs Non-Metro (40%) Advisory
+  const expectedHraPct = hraApplicable ? (isMetro ? 0.50 : 0.40) : 0;
+  const expectedHra = round2(basicMonthly * expectedHraPct);
+  if (hraApplicable && Math.abs(hraMonthly - expectedHra) > 5) {
+    warnings.push(`HRA (₹${round2(hraMonthly)}) differs from standard ${isMetro ? 'Metro 50%' : 'Non-Metro 40%'} of Basic (₹${expectedHra}).`);
+  }
+
+  // 5. ESIC Eligibility Ceiling (<= ₹21,000/month)
+  if (esicApplicable && grossMonthly > esicWageLimit) {
+    warnings.push(`ESIC is enabled while Monthly Gross (₹${round2(grossMonthly)}) exceeds statutory ceiling (₹${esicWageLimit}).`);
+  }
+
+  // 6. PT Applicability Check
+  if (!ptApplicable && ptMonthly === 0) {
+    // Allowed only if state exempt or explicit waiver
+  }
+
+  return {
+    compliant: issues.length === 0,
+    issues,
+    warnings,
+    hraRule: hraApplicable ? (isMetro ? 'Metro (50% of Basic)' : 'Non-Metro (40% of Basic)') : 'Exempt / Disabled',
+  };
 }
 
 /**
@@ -79,7 +214,9 @@ function computeSalaryFromCTC(ctcAnnual, params = {}) {
 
   // Configuration & Defaults
   const basicPct = params.basicPct !== undefined ? Number(params.basicPct) : 0.50;
-  const hraPct = params.hraPct !== undefined ? Number(params.hraPct) : 0.40;
+  const isMetro = params.isMetro !== undefined ? Boolean(params.isMetro) : (Number(params.hraPct) >= 0.49);
+  const hraApplicable = params.hraApplicable !== false;
+  const hraPct = !hraApplicable ? 0 : (params.hraPct !== undefined ? Number(params.hraPct) : (isMetro ? 0.50 : 0.40));
   const monthlyMinWage = Math.max(0, Number(params.minimumWage) || 0);
   const annualMinWage = monthlyMinWage * 12;
 
@@ -104,7 +241,7 @@ function computeSalaryFromCTC(ctcAnnual, params = {}) {
   const bonusApplicable = params.bonusApplicable === true || params.bonusApplicable === 'Yes';
   const bonusPct = params.bonusPct !== undefined ? Number(params.bonusPct) : 0.0833;
 
-  // Step 1: Basic Salary (New Wage Code 50% vs Minimum Wage floor)
+  // Step 1: Basic Salary (New Wage Code 50% of CTC vs Minimum Wage floor)
   const basicByCTC = ctc * basicPct;
   const basicAnnual = Math.max(basicByCTC, annualMinWage);
   const basicMonthly = basicAnnual / 12;
@@ -164,15 +301,18 @@ function computeSalaryFromCTC(ctcAnnual, params = {}) {
   const inputOtherFixed = params.otherFixedAllowances ? Number(params.otherFixedAllowances) : 0;
   const otherFixedAnnual = params.isOtherFixedMonthly ? inputOtherFixed * 12 : inputOtherFixed;
 
-  const hraAnnual = round2(Math.max(0, Math.min(basicAnnual * hraPct, Math.max(0, grossAnnual - basicAnnual))));
+  const hraAnnual = hraApplicable ? round2(Math.max(0, Math.min(basicAnnual * hraPct, Math.max(0, grossAnnual - basicAnnual)))) : 0;
   const otherFixedAllocated = round2(Math.max(0, Math.min(otherFixedAnnual, Math.max(0, grossAnnual - basicAnnual - hraAnnual))));
   const specialAllowanceAnnual = round2(grossAnnual - basicAnnual - hraAnnual - otherFixedAllocated);
   const isSpecialAllowanceNegative = specialAllowanceAnnual < 0;
 
   // Step 7: Professional Tax & Monthly Deductions
-  const ptMonthly = params.ptAmount !== undefined
-    ? Number(params.ptAmount)
-    : calculateProfessionalTax(grossMonthly, params.state, params.gender, params.customPtSlabs);
+  const ptApplicable = params.ptApplicable !== false && params.ptApplicable !== 'No';
+  const ptMonthly = !ptApplicable
+    ? 0
+    : (params.ptAmountOverride !== undefined && params.ptAmountOverride !== null
+        ? Number(params.ptAmountOverride)
+        : calculateProfessionalTax(grossMonthly, params.state, params.gender, params.customPtSlabs));
   const ptAnnual = round2(ptMonthly * 12);
 
   const tdsMonthly = Number(params.tdsMonthly) || 0;
@@ -195,6 +335,23 @@ function computeSalaryFromCTC(ctcAnnual, params = {}) {
 
   const currentTakeHome = Number(params.currentTakeHome) || 0;
   const differenceInTakeHome = currentTakeHome > 0 ? round2(netTakeHomeMonthly - currentTakeHome) : 0;
+
+  const compliance = validateSalaryCompliance({
+    ctcMonthly: round2(ctc / 12),
+    grossMonthly: round2(grossMonthly),
+    basicMonthly: round2(basicMonthly),
+    hraMonthly: round2(hraAnnual / 12),
+    specialMonthly: round2(specialAllowanceAnnual / 12),
+    minimumWageMonthly: monthlyMinWage,
+    isMetro,
+    hraApplicable,
+    pfApplicable,
+    esicApplicable,
+    esicWageLimit,
+    state: params.state || 'MP',
+    ptApplicable,
+    ptMonthly: round2(ptMonthly),
+  });
 
   return {
     // Annual Figures
@@ -255,14 +412,19 @@ function computeSalaryFromCTC(ctcAnnual, params = {}) {
       monthlyMinimumWage: round2(monthlyMinWage),
       basicCalculatedOn,
       isSpecialAllowanceNegative,
+      isMetro,
+      hraPct,
+      hraApplicable,
       pfApplicable,
       pfWageLimit,
       esicApplicable,
       esicCalcBase,
       bonusApplicable,
       gratuityApplicable,
+      ptApplicable,
       currentTakeHome: round2(currentTakeHome),
       differenceInTakeHome: round2(differenceInTakeHome),
+      compliance,
     },
   };
 }
@@ -329,5 +491,8 @@ module.exports = {
   calculateSalaryStructure,
   computeSalaryFromCTC,
   solveCTCFromTarget,
+  validateSalaryCompliance,
+  resolveStateAliases,
+  isMetroLocation,
   DEFAULT_PT_SLABS,
 };

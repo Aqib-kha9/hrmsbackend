@@ -34,6 +34,9 @@ const RolePermission = require('./role_permission.model');
 const AttendanceRegularization = require('./attendance_regularization.model');
 const MinimumWage = require('./minimum_wage.model');
 const ProfessionalTaxSlab = require('./professional_tax_slab.model');
+const SalaryChangeRequest = require('./salary_change_request.model');
+const ApprovalMatrixConfig = require('./approval_matrix_config.model');
+const ApprovalActionLog = require('./approval_action_log.model');
 
 // ── Define Associations ──
 
@@ -180,6 +183,15 @@ OnboardingInvitation.belongsTo(Employee, { foreignKey: 'approved_by', as: 'appro
 // Letter → AuthorisedSignatory
 Letter.belongsTo(AuthorisedSignatory, { foreignKey: 'signatory_id', as: 'signatory' });
 
+// SalaryChangeRequest Associations
+Employee.hasMany(SalaryChangeRequest, { foreignKey: 'employee_id', as: 'salaryChangeRequests' });
+SalaryChangeRequest.belongsTo(Employee, { foreignKey: 'employee_id', as: 'employee' });
+SalaryChangeRequest.belongsTo(Employee, { foreignKey: 'requested_by', as: 'requester' });
+SalaryChangeRequest.belongsTo(Employee, { foreignKey: 'approved_by', as: 'approver' });
+
+// ApprovalActionLog Associations
+ApprovalActionLog.belongsTo(Employee, { foreignKey: 'approver_id', as: 'approver' });
+
 // AttendanceRegularization Associations
 Employee.hasMany(AttendanceRegularization, { foreignKey: 'employee_id', as: 'regularizationRequests' });
 AttendanceRegularization.belongsTo(Employee, { foreignKey: 'employee_id', as: 'employee' });
@@ -224,4 +236,7 @@ module.exports = {
   RolePermission,
   MinimumWage,
   ProfessionalTaxSlab,
+  SalaryChangeRequest,
+  ApprovalMatrixConfig,
+  ApprovalActionLog,
 };

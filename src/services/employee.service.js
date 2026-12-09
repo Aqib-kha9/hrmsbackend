@@ -25,12 +25,15 @@ const {
   Tour,
   TourExpense,
   OnboardingInvitation,
+  SalaryChangeRequest,
+  ApprovalActionLog,
 } = require('../models');
 const { AppError } = require('../middleware/error.middleware');
 const { Op } = require('sequelize');
 const logger = require('../utils/logger');
 const { PAGINATION, ROLES, EMPLOYEE_STATUS, SALARY_REVISION_TYPES } = require('../utils/constants');
 const uploadService = require('./upload.service');
+const { calculateProfessionalTax, validateSalaryCompliance, isMetroLocation } = require('../utils/salaryCalculatorEngine');
 
 class EmployeeService {
   async getEmployeeById(employeeId) {
@@ -201,6 +204,21 @@ class EmployeeService {
       if (company) updateData.company_name = company.name;
     }
 
+    // Enforce salary component lock on general profile PATCH once a salary structure exists:
+    // salary & statutory components can only change via Management-approved SalaryChangeRequest
+    const hasExistingSalary = Number(employee.fixed_gross || 0) > 0 ||
+      Boolean(await SalaryStructure.findOne({ where: { employee_id: employeeId }, attributes: ['id'] }));
+    if (hasExistingSalary) {
+      const protectedSalaryFields = [
+        'fixed_gross', 'basic_salary', 'performance_allowance', 'annual_ctc',
+        'hra_applicable', 'pf_applicable', 'pf_ceiling', 'pf_contribution_mode',
+        'esic_applicable', 'esic_contribution_mode', 'pt_applicable',
+      ];
+      for (const f of protectedSalaryFields) {
+        delete updateData[f];
+      }
+    }
+
     await employee.update(updateData);
     logger.info(`Employee ${employee.emp_code} updated`);
 
@@ -363,6 +381,29 @@ class EmployeeService {
           { approved_by: null },
           { where: { approved_by: employeeId }, transaction: t }
         );
+        await SalaryChangeRequest.destroy({ where: { employee_id: employeeId }, transaction: t });
+        await SalaryChangeRequest.update(
+          { approved_by: null },
+          { where: { approved_by: employeeId }, transaction: t }
+        );
+        const fallbackReqsAdmin = await Employee.findOne({
+          where: { id: { [Op.ne]: employeeId }, role: { [Op.in]: ['admin', 'super_admin'] } },
+          attributes: ['id'],
+          transaction: t,
+        });
+        if (fallbackReqsAdmin) {
+          await SalaryChangeRequest.update(
+            { requested_by: fallbackReqsAdmin.id },
+            { where: { requested_by: employeeId }, transaction: t }
+          );
+          await ApprovalActionLog.update(
+            { approver_id: fallbackReqsAdmin.id },
+            { where: { approver_id: employeeId }, transaction: t }
+          );
+        } else {
+          await SalaryChangeRequest.destroy({ where: { requested_by: employeeId }, transaction: t });
+          await ApprovalActionLog.destroy({ where: { approver_id: employeeId }, transaction: t });
+        }
 
         // 5b. Permanently remove OnboardingInvitation records belonging to this deleted employee
         // (prevents deleted employees from remaining in Candidate Submissions / Master Excel)
@@ -462,43 +503,102 @@ class EmployeeService {
    * Creates salary revision record.
    */
   async updateSalaryStructure(employeeId, salaryData, updatedBy) {
-    const employee = await Employee.findByPk(employeeId);
+    const employee = await Employee.findByPk(employeeId, {
+      include: [{ model: Office, as: 'office' }],
+    });
     if (!employee) throw new AppError('Employee not found', 404);
 
-    const gross = Number(salaryData.fixed_gross) || 0;
-    // Basic Salary at 50% of CTC/Gross (Req 2.4)
-    const basic = Math.round(gross * 0.50);
+    const structureMode = salaryData.structure_mode === 'manual' ? 'manual' : 'standard';
+    const resolvedState = salaryData.state || employee.office?.state || employee.office?.city || employee.location || 'MP';
+    const wagesCategory = salaryData.wages_category || 'Skilled';
+    const isMetro = salaryData.is_metro !== undefined
+      ? Boolean(salaryData.is_metro)
+      : Boolean(employee.office?.is_metro ?? isMetroLocation(employee.office?.city || employee.office?.name || employee.location));
     const hraApplicable = salaryData.hra_applicable !== false;
-    const hra = hraApplicable ? Math.round(basic * 0.40) : 0;
+    const hraPct = !hraApplicable ? 0 : (salaryData.hra_pct != null ? Number(salaryData.hra_pct) : (isMetro ? 0.50 : 0.40));
+
+    let minWage = Number(salaryData.minimum_wage) || 0;
+    if (minWage <= 0) {
+      const { MinimumWage } = require('../models');
+      const mw = await MinimumWage.findOne({ where: { state: resolvedState, wages_category: wagesCategory, is_active: true } });
+      minWage = mw ? Number(mw.monthly_wage) : 0;
+    }
+
+    const gross = Number(salaryData.fixed_gross) || 0;
+    const inputAnnualCtc = Number(salaryData.annual_ctc) || 0;
+    const basicFromCtcFloor = inputAnnualCtc > 0 ? Math.round((inputAnnualCtc / 12) * 0.50) : Math.round(gross * 0.50);
+
+    const basic = structureMode === 'manual' && Number(salaryData.basic_salary) > 0
+      ? Number(salaryData.basic_salary)
+      : Math.max(basicFromCtcFloor, minWage);
+
+    const hra = !hraApplicable
+      ? 0
+      : (structureMode === 'manual' && salaryData.hra !== undefined && salaryData.hra !== null
+          ? Number(salaryData.hra)
+          : Math.round(basic * hraPct));
+
     const specialAllowance = Number(salaryData.special_allowance) || 0;
     const conveyance = Number(salaryData.conveyance) || 0;
     const medicalAllowance = Number(salaryData.medical_allowance) || 0;
     const performanceAllowance = Number(salaryData.performance_allowance) || 0;
     const otherAllowance = Math.max(0, gross - (basic + hra + specialAllowance + conveyance + medicalAllowance + performanceAllowance));
 
-    // Calculate Employer PF & ESIC for CTC computation
+    // Calculate Employer & Employee PF / ESIC / PT
     let pfEmployer = 0;
+    let pfEmployee = 0;
     if (salaryData.pf_applicable !== false) {
       const pfBase = salaryData.pf_ceiling ? Math.min(basic, 15000) : basic;
       const pfMode = salaryData.pf_contribution_mode || 'shared';
-      const pfEmployerRate = Number(salaryData.pf_employer_rate ?? 0.12);
-      if (pfMode === 'shared' || pfMode === 'employer_only') {
-        pfEmployer = Math.round(pfBase * pfEmployerRate);
-      }
+      const pfEmpRate = Number(salaryData.pf_employee_rate ?? 0.12);
+      const pfErRate = Number(salaryData.pf_employer_rate ?? 0.12);
+      if (pfMode === 'shared' || pfMode === 'employer_only') pfEmployer = Math.round(pfBase * pfErRate);
+      if (pfMode === 'shared' || pfMode === 'employee_only') pfEmployee = Math.round(pfBase * pfEmpRate);
     }
 
     let esiEmployer = 0;
+    let esiEmployee = 0;
     if (salaryData.esic_applicable) {
       const esiMode = salaryData.esic_contribution_mode || 'shared';
-      const esicEmployerRate = Number(salaryData.esic_employer_rate ?? 0.0325);
-      if (esiMode === 'shared' || esiMode === 'employer_only') {
-        esiEmployer = Math.ceil(gross * esicEmployerRate);
-      }
+      const esicEmpRate = Number(salaryData.esic_employee_rate ?? 0.0075);
+      const esicErRate = Number(salaryData.esic_employer_rate ?? 0.0325);
+      if (esiMode === 'shared' || esiMode === 'employer_only') esiEmployer = Math.ceil(gross * esicErRate);
+      if (esiMode === 'shared' || esiMode === 'employee_only') esiEmployee = Math.ceil(gross * esicEmpRate);
     }
 
     const monthlyCTC = gross + pfEmployer + esiEmployer;
-    const annualCTC = Number(salaryData.annual_ctc) || (monthlyCTC * 12);
+    const annualCTC = inputAnnualCtc > 0 ? inputAnnualCtc : (monthlyCTC * 12);
 
+    const { ProfessionalTaxSlab } = require('../models');
+    const ptSlabs = await ProfessionalTaxSlab.findAll({ raw: true });
+    const ptApplicable = salaryData.pt_applicable !== false;
+    const ptMonthly = !ptApplicable
+      ? 0
+      : (salaryData.pt_amount !== undefined && salaryData.pt_amount !== null && Number(salaryData.pt_amount) > 0 && structureMode === 'manual'
+          ? Number(salaryData.pt_amount)
+          : calculateProfessionalTax(gross, resolvedState, employee.gender || 'All', ptSlabs));
+
+    const compliance = validateSalaryCompliance({
+      ctcMonthly: annualCTC / 12,
+      grossMonthly: gross,
+      basicMonthly: basic,
+      hraMonthly: hra,
+      specialMonthly: gross - (basic + hra + conveyance + medicalAllowance + performanceAllowance),
+      minimumWageMonthly: minWage,
+      isMetro,
+      hraApplicable,
+      pfApplicable: salaryData.pf_applicable !== false,
+      esicApplicable: Boolean(salaryData.esic_applicable),
+      esicWageLimit: Number(salaryData.esic_wage_limit ?? 21000),
+      state: resolvedState,
+      ptApplicable,
+      ptMonthly,
+    });
+    if (!compliance.compliant && salaryData.enforceCompliance !== false) {
+      throw new AppError(compliance.issues[0], 400);
+    }
+
+    const netTakeHome = Math.max(0, gross - pfEmployee - esiEmployee - ptMonthly);
     const effectiveFrom = salaryData.effective_from || new Date();
 
     let newStructure;
@@ -521,6 +621,12 @@ class EmployeeService {
       // 2. Create new structure
       newStructure = await SalaryStructure.create({
         employee_id: employeeId,
+        structure_mode: structureMode,
+        state: resolvedState,
+        wages_category: wagesCategory,
+        minimum_wage: minWage,
+        is_metro: isMetro,
+        hra_pct: hraPct,
         fixed_gross: gross,
         basic_salary: basic,
         hra,
@@ -540,10 +646,13 @@ class EmployeeService {
         esic_contribution_mode: salaryData.esic_contribution_mode || 'shared',
         esic_employee_rate: salaryData.esic_employee_rate ?? 0.0075,
         esic_employer_rate: salaryData.esic_employer_rate ?? 0.0325,
-        pt_applicable: salaryData.pt_applicable !== false,
+        pt_applicable: ptApplicable,
+        pt_amount: ptMonthly,
+        net_take_home: netTakeHome,
         effective_work_days: salaryData.effective_work_days || 26,
         effective_from: effectiveFrom,
         effective_to: null,
+        change_reason: salaryData.change_reason || salaryData.remarks || null,
         created_by: updatedBy,
         updated_by: updatedBy,
       }, { transaction: t });
@@ -558,9 +667,9 @@ class EmployeeService {
         new_gross: gross,
         previous_basic: previousBasic,
         new_basic: basic,
-        revision_type: previousGross ? SALARY_REVISION_TYPES.INCREMENT : SALARY_REVISION_TYPES.INITIAL,
+        revision_type: previousGross ? (salaryData.revision_type || SALARY_REVISION_TYPES.APPRAISAL) : SALARY_REVISION_TYPES.INITIAL,
         effective_date: effectiveFrom,
-        remarks: salaryData.remarks || 'Salary structure updated',
+        remarks: salaryData.change_reason || salaryData.remarks || 'Salary structure updated',
         approved_by: updatedBy,
       }, { transaction: t });
 

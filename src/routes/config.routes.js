@@ -158,4 +158,35 @@ router.put('/late-threshold', authenticate, requirePermission('settings:update')
   }
 });
 
+// ── Approval Matrix Rules (Leaves & Expenses) ──────────────────
+router.get('/approval-matrix', authenticate, async (req, res) => {
+  try {
+    const approvalMatrixService = require('../services/approval_matrix.service');
+    const rules = await approvalMatrixService.getConfigs(req.query.module || null);
+    res.json({ success: true, data: rules });
+  } catch (err) {
+    res.status(500).json({ success: false, message: err.message });
+  }
+});
+
+router.post('/approval-matrix', authenticate, requirePermission('settings:update'), async (req, res, next) => {
+  try {
+    const approvalMatrixService = require('../services/approval_matrix.service');
+    const saved = await approvalMatrixService.upsertConfig(req.body);
+    res.json({ success: true, data: saved, message: 'Approval matrix rule saved successfully.' });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.delete('/approval-matrix/:id', authenticate, requirePermission('settings:update'), async (req, res, next) => {
+  try {
+    const approvalMatrixService = require('../services/approval_matrix.service');
+    await approvalMatrixService.deleteConfig(req.params.id);
+    res.json({ success: true, message: 'Approval matrix rule deleted.' });
+  } catch (err) {
+    next(err);
+  }
+});
+
 module.exports = router;

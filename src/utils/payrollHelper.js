@@ -1,4 +1,4 @@
-const { SystemSetting, Holiday } = require('../models');
+const { SystemSetting, Holiday, ProfessionalTaxSlab } = require('../models');
 const { Op } = require('sequelize');
 const logger = require('./logger');
 
@@ -187,6 +187,10 @@ function toWorkingElapsed(calendarElapsed, year, month, weekendDays, holidays) {
  */
 async function getPTSlabs() {
   try {
+    const dbSlabs = await ProfessionalTaxSlab.findAll({ raw: true });
+    if (Array.isArray(dbSlabs) && dbSlabs.length > 0) {
+      return dbSlabs;
+    }
     const setting = await SystemSetting.findByPk('pt_slabs');
     if (setting) {
       return JSON.parse(setting.value);

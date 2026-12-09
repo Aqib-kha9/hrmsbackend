@@ -71,6 +71,26 @@ const TourExpense = sequelize.define('TourExpense', {
     type: DataTypes.TEXT,
     allowNull: true,
   },
+  current_level: {
+    type: DataTypes.INTEGER,
+    defaultValue: 1,
+  },
+  total_levels: {
+    type: DataTypes.INTEGER,
+    defaultValue: 1,
+  },
+  approval_chain: {
+    type: DataTypes.JSON,
+    allowNull: true,
+  },
+  next_approver_role: {
+    type: DataTypes.STRING(50),
+    allowNull: true,
+  },
+  next_approver_id: {
+    type: DataTypes.INTEGER,
+    allowNull: true,
+  },
 }, {
   tableName: 'tour_expenses',
   indexes: [

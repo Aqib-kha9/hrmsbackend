@@ -35,6 +35,11 @@ const Office = sequelize.define('Office', {
     type: DataTypes.STRING(100),
     allowNull: true,
   },
+  is_metro: {
+    type: DataTypes.BOOLEAN,
+    defaultValue: false,
+    comment: 'Metro city classification for HRA (50% Metro vs 40% Non-Metro)',
+  },
   latitude: {
     type: DataTypes.DECIMAL(10, 8),
     allowNull: false,

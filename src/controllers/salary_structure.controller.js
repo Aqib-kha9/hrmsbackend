@@ -10,6 +10,8 @@ const {
 const {
   calculateSalaryStructure,
   calculateProfessionalTax,
+  validateSalaryCompliance,
+  isMetroLocation,
   round2,
 } = require('../utils/salaryCalculatorEngine');
 const logger = require('../utils/logger');
@@ -40,6 +42,8 @@ class SalaryStructureController {
         state = 'MP',
         wagesCategory = 'Skilled',
         basicPct = 0.50,
+        isMetro,
+        hraApplicable = true,
         hraPct = 0.40,
         otherFixedAllowances = 0,
         pfApplicable = false,
@@ -76,6 +80,9 @@ class SalaryStructureController {
       // 2. Fetch all PT slabs from DB
       const ptSlabs = await ProfessionalTaxSlab.findAll({ raw: true });
 
+      const resolvedMetro = isMetro !== undefined ? Boolean(isMetro) : (Number(hraPct) >= 0.49);
+      const resolvedHraPct = hraApplicable === false ? 0 : (isMetro !== undefined ? (resolvedMetro ? 0.50 : 0.40) : Number(hraPct));
+
       // 3. Compute breakup
       const result = calculateSalaryStructure({
         basis,
@@ -85,7 +92,9 @@ class SalaryStructureController {
         wagesCategory,
         minimumWage: minWage,
         basicPct: Number(basicPct),
-        hraPct: Number(hraPct),
+        isMetro: resolvedMetro,
+        hraApplicable: hraApplicable !== false,
+        hraPct: resolvedHraPct,
         otherFixedAllowances: Number(otherFixedAllowances) || 0,
         pfApplicable,
         pfWageLimit: Number(pfWageLimit),
@@ -207,6 +216,45 @@ class SalaryStructureController {
   }
 
   /**
+   * POST /api/v1/payroll/pt-slabs
+   */
+  async upsertPTSlab(req, res, next) {
+    try {
+      const { id, state, state_short, gender = 'All', salary_from = 0, salary_to = null, monthly_tax = 0, yearly_tax = 0, is_applicable = true } = req.body;
+      if (!state || !state_short) {
+        return res.status(400).json({ success: false, message: 'State name and state short code are required' });
+      }
+      let record;
+      if (id) {
+        record = await ProfessionalTaxSlab.findByPk(id);
+        if (!record) return res.status(404).json({ success: false, message: 'PT slab not found' });
+        await record.update({ state, state_short: state_short.toUpperCase(), gender, salary_from, salary_to: salary_to === '' ? null : salary_to, monthly_tax, yearly_tax, is_applicable });
+      } else {
+        record = await ProfessionalTaxSlab.create({ state, state_short: state_short.toUpperCase(), gender, salary_from, salary_to: salary_to === '' ? null : salary_to, monthly_tax, yearly_tax, is_applicable });
+      }
+      return res.status(200).json({ success: true, message: id ? 'PT slab updated' : 'PT slab created', data: record });
+    } catch (err) {
+      logger.error('Error upserting PT slab:', err);
+      next(err);
+    }
+  }
+
+  /**
+   * DELETE /api/v1/payroll/pt-slabs/:id
+   */
+  async deletePTSlab(req, res, next) {
+    try {
+      const slab = await ProfessionalTaxSlab.findByPk(req.params.id);
+      if (!slab) return res.status(404).json({ success: false, message: 'PT slab not found' });
+      await slab.destroy();
+      return res.status(200).json({ success: true, message: 'PT slab deleted' });
+    } catch (err) {
+      logger.error('Error deleting PT slab:', err);
+      next(err);
+    }
+  }
+
+  /**
    * GET /api/v1/payroll/salary-structures
    * Company-wide employee salary structures (matching 83-column roster)
    */
@@ -248,6 +296,8 @@ class SalaryStructureController {
         const minWageMonthly = matchedMW ? Number(matchedMW.monthly_wage) : Number(struct?.minimum_wage || 0);
 
         // Derive live calculation
+        const resolvedIsMetro = Boolean(struct?.is_metro ?? emp.office?.is_metro ?? isMetroLocation(emp.office?.city || emp.office?.name));
+        const resolvedHraPct = struct?.hra_applicable === false ? 0 : (struct?.hra_pct != null ? Number(struct.hra_pct) : (resolvedIsMetro ? 0.50 : 0.40));
         const ctcAnnual = Number(struct?.annual_ctc || 0);
         const calc = calculateSalaryStructure({
           basis: struct?.calculation_basis || 'CTC',
@@ -257,7 +307,9 @@ class SalaryStructureController {
           wagesCategory: empCat,
           minimumWage: minWageMonthly,
           basicPct: Number(struct?.basic_pct || 0.50),
-          hraPct: Number(struct?.hra_pct || 0.40),
+          isMetro: resolvedIsMetro,
+          hraApplicable: struct?.hra_applicable !== false,
+          hraPct: resolvedHraPct,
           pfApplicable: Boolean(struct?.pf_applicable),
           pfWageLimit: Number(struct?.pf_wage_limit || 25000),
           esicApplicable: Boolean(struct?.esic_applicable),
@@ -266,7 +318,6 @@ class SalaryStructureController {
           gratuityApplicable: Boolean(struct?.gratuity_applicable ?? true),
           bonusApplicable: Boolean(struct?.bonus_applicable),
           ptApplicable: Boolean(struct?.pt_applicable ?? true),
-          ptAmount: Number(struct?.pt_amount || 0),
           gender: emp.gender || 'All',
           tdsMonthly: Number(struct?.tds_monthly || 0),
           lwfMonthly: Number(struct?.lwf_monthly || 0),
@@ -275,6 +326,12 @@ class SalaryStructureController {
           currentTakeHome: Number(struct?.current_take_home || 0),
           customPtSlabs: ptSlabs,
         });
+
+        const isManual = struct?.structure_mode === 'manual';
+        const storedBasic = isManual && Number(struct?.basic_salary) > 0 ? Number(struct.basic_salary) : calc.monthly.basic;
+        const storedHra = isManual && struct?.hra != null ? Number(struct.hra) : calc.monthly.hra;
+        const storedSpecial = isManual && struct?.special_allowance != null ? Number(struct.special_allowance) : calc.monthly.specialAllowance;
+        const storedGross = isManual && Number(struct?.fixed_gross) > 0 ? Number(struct.fixed_gross) : calc.monthly.gross;
 
         return {
           employeeId: emp.id,
@@ -286,20 +343,24 @@ class SalaryStructureController {
           officeName: emp.office?.name || 'Indore HQ',
           officeId: emp.office_id,
           state: empState,
+          isMetro: resolvedIsMetro,
+          hraPct: resolvedHraPct,
+          hraApplicable: struct?.hra_applicable !== false,
+          structureMode: struct?.structure_mode || 'standard',
           wagesCategory: empCat,
           minimumWageMonthly: minWageMonthly,
           structureId: struct?.id || null,
           calculationBasis: struct?.calculation_basis || 'CTC',
           annualCTC: calc.annual.ctc,
           monthlyCTC: calc.monthly.ctc,
-          annualGross: calc.annual.gross,
-          monthlyGross: calc.monthly.gross,
-          annualBasic: calc.annual.basic,
-          monthlyBasic: calc.monthly.basic,
-          annualHra: calc.annual.hra,
-          monthlyHra: calc.monthly.hra,
-          annualSpecialAllowance: calc.annual.specialAllowance,
-          monthlySpecialAllowance: calc.monthly.specialAllowance,
+          annualGross: round2(storedGross * 12),
+          monthlyGross: storedGross,
+          annualBasic: round2(storedBasic * 12),
+          monthlyBasic: storedBasic,
+          annualHra: round2(storedHra * 12),
+          monthlyHra: storedHra,
+          annualSpecialAllowance: round2(storedSpecial * 12),
+          monthlySpecialAllowance: storedSpecial,
           employerPfAnnual: calc.annual.employerPf,
           employerEsicAnnual: calc.annual.employerEsic,
           gratuityAnnual: calc.annual.gratuity,
@@ -308,16 +369,19 @@ class SalaryStructureController {
           employeePfAnnual: calc.annual.employeePf,
           employeeEsicAnnual: calc.annual.employeeEsic,
           ptAnnual: calc.annual.pt,
+          ptMonthly: calc.monthly.pt,
+          ptApplicable: struct?.pt_applicable !== false,
           totalDeductionsAnnual: calc.annual.totalDeductions,
           netTakeHomeAnnual: calc.annual.netTakeHome,
           netTakeHomeMonthly: calc.monthly.netTakeHome,
           currentTakeHomeMonthly: Number(struct?.current_take_home || 0),
           differenceInTakeHome: calc.meta.differenceInTakeHome,
-          basicCalculatedOn: calc.meta.basicCalculatedOn,
+          basicCalculatedOn: isManual ? 'Manual Override' : calc.meta.basicCalculatedOn,
           isSpecialAllowanceNegative: calc.meta.isSpecialAllowanceNegative,
           pfApplicable: Boolean(struct?.pf_applicable),
           esicApplicable: Boolean(struct?.esic_applicable),
           bonusApplicable: Boolean(struct?.bonus_applicable),
+          compliance: calc.meta.compliance,
         };
       });
 
@@ -350,149 +414,163 @@ class SalaryStructureController {
 
   /**
    * PUT /api/v1/payroll/salary-structures/:employeeId
-   * Save or update an employee's salary structure
+   * Submit or update an employee's salary structure (routes existing employees through Management Approval)
    */
   async updateEmployeeSalaryStructure(req, res, next) {
-    const t = await sequelize.transaction();
     try {
       const { employeeId } = req.params;
-      const emp = await Employee.findByPk(employeeId, { transaction: t });
+      const actorId = req.employee?.id || req.user?.id;
+      const emp = await Employee.findByPk(employeeId);
       if (!emp) {
-        await t.rollback();
         return res.status(404).json({ success: false, message: 'Employee not found' });
       }
 
-      const {
-        calculation_basis = 'CTC',
-        amount = 0,
-        isMonthly = true,
-        state = 'MP',
-        wages_category = 'Skilled',
-        basic_pct = 0.50,
-        hra_pct = 0.40,
-        other_fixed_allowances = 0,
-        pf_applicable = false,
-        pf_wage_limit = 25000,
-        esic_applicable = false,
-        esic_calc_base = 'Basic',
-        esic_wage_limit = 21000,
-        gratuity_applicable = true,
-        bonus_applicable = false,
-        pt_applicable = true,
-        pt_amount = 0,
-        tds_monthly = 0,
-        lwf_monthly = 0,
-        loan_emi_monthly = 0,
-        other_deductions_monthly = 0,
-        current_take_home = 0,
-      } = req.body;
-
-      // Look up minimum wage
-      let minWage = Number(req.body.minimum_wage);
-      if (isNaN(minWage) || minWage <= 0) {
-        const mw = await MinimumWage.findOne({
-          where: { state, wages_category, is_active: true },
-          transaction: t,
-        });
-        minWage = mw ? Number(mw.monthly_wage) : 0;
-      }
-
-      const ptSlabs = await ProfessionalTaxSlab.findAll({ raw: true, transaction: t });
-
-      // Run calculation engine
-      const calc = calculateSalaryStructure({
-        basis: calculation_basis,
-        amount: Number(amount) || 0,
-        isMonthly: Boolean(isMonthly),
-        state,
-        wagesCategory: wages_category,
-        minimumWage: minWage,
-        basicPct: Number(basic_pct),
-        hraPct: Number(hra_pct),
-        otherFixedAllowances: Number(other_fixed_allowances) || 0,
-        pfApplicable: Boolean(pf_applicable),
-        pfWageLimit: Number(pf_wage_limit),
-        esicApplicable: Boolean(esic_applicable),
-        esicCalcBase: esic_calc_base,
-        esicWageLimit: Number(esic_wage_limit),
-        gratuityApplicable: Boolean(gratuity_applicable),
-        bonusApplicable: Boolean(bonus_applicable),
-        ptApplicable: Boolean(pt_applicable),
-        ptAmount: Number(pt_amount) || 0,
-        gender: emp.gender || 'All',
-        tdsMonthly: Number(tds_monthly) || 0,
-        lwfMonthly: Number(lwf_monthly) || 0,
-        loanEmiMonthly: Number(loan_emi_monthly) || 0,
-        otherDeductionsMonthly: Number(other_deductions_monthly) || 0,
-        currentTakeHome: Number(current_take_home) || 0,
-        customPtSlabs: ptSlabs,
-      });
-
-      // Find existing active structure
       const existing = await SalaryStructure.findOne({
         where: { employee_id: employeeId, effective_to: null },
-        transaction: t,
       });
 
-      const payload = {
-        employee_id: employeeId,
-        calculation_basis,
-        state,
-        wages_category,
-        minimum_wage: minWage,
-        basic_pct,
-        hra_pct,
-        annual_ctc: calc.annual.ctc,
-        fixed_gross: calc.monthly.gross,
-        basic_salary: calc.monthly.basic,
-        hra: calc.monthly.hra,
-        special_allowance: calc.monthly.specialAllowance,
-        other_allowance: calc.monthly.otherFixed,
-        pf_applicable: Boolean(pf_applicable),
-        pf_wage_limit,
-        esic_applicable: Boolean(esic_applicable),
-        esic_calc_base,
-        esic_wage_limit,
-        gratuity_applicable: Boolean(gratuity_applicable),
-        gratuity_amount: calc.annual.gratuity,
-        bonus_applicable: Boolean(bonus_applicable),
-        statutory_bonus: calc.annual.statutoryBonus,
-        exgratia_bonus: calc.annual.exgratiaBonus,
-        pt_applicable: Boolean(pt_applicable),
-        pt_amount: calc.monthly.pt,
-        tds_monthly,
-        lwf_monthly,
-        loan_emi_monthly,
-        other_deductions_monthly,
-        net_take_home: calc.monthly.netTakeHome,
-        current_take_home,
-        effective_from: req.body.effective_from || new Date().toISOString().split('T')[0],
-        updated_by: req.user?.id || null,
-      };
+      const salaryChangeService = require('../services/salary_change.service');
+      const { isSuperAdmin } = require('../middleware/rbac.middleware');
+      const isMgmt = isSuperAdmin(req.employee) ||
+        (req.employee?.permissions || []).includes('payroll:approve_salary_change');
 
-      let resultRecord;
-      if (existing) {
-        resultRecord = await existing.update(payload, { transaction: t });
-      } else {
-        resultRecord = await SalaryStructure.create(
-          { ...payload, created_by: req.user?.id || null },
-          { transaction: t }
-        );
+      // Existing salary structure modifications MUST go through Management Approval with mandatory reason
+      if (existing || Number(emp.fixed_gross || 0) > 0) {
+        const result = await salaryChangeService.submitChangeRequest(employeeId, req.body, actorId, {
+          isManagementApprover: isMgmt,
+        });
+        return res.status(result.pending_approval ? 202 : 200).json({
+          success: true,
+          pending_approval: result.pending_approval,
+          message: result.pending_approval
+            ? 'Salary change submitted for Management approval'
+            : 'Salary structure updated with Management approval & reason logged',
+          data: result,
+        });
       }
 
-      await t.commit();
+      // First-time initial setup
+      const t = await sequelize.transaction();
+      try {
+        const computed = await salaryChangeService.computeProposedStructure(emp, req.body, t);
+        const resultRecord = await SalaryStructure.create({
+          employee_id: employeeId,
+          ...computed.payload,
+          effective_from: req.body.effective_from || new Date().toISOString().split('T')[0],
+          change_reason: req.body.reason || req.body.change_reason || 'Initial salary setup',
+          created_by: actorId,
+          updated_by: actorId,
+        }, { transaction: t });
 
-      return res.status(200).json({
+        await emp.update({
+          fixed_gross: computed.payload.fixed_gross,
+          basic_salary: computed.payload.basic_salary,
+          annual_ctc: computed.payload.annual_ctc,
+          pf_applicable: computed.payload.pf_applicable,
+          esic_applicable: computed.payload.esic_applicable,
+          hra_applicable: computed.payload.hra_applicable,
+        }, { transaction: t });
+
+        await t.commit();
+        return res.status(200).json({
+          success: true,
+          pending_approval: false,
+          message: 'Initial salary structure configured successfully',
+          data: {
+            structure: resultRecord,
+            breakdown: computed.breakdown,
+            compliance: computed.compliance,
+          },
+        });
+      } catch (innerErr) {
+        await t.rollback();
+        throw innerErr;
+      }
+    } catch (err) {
+      logger.error('Error updating employee salary structure:', err);
+      next(err);
+    }
+  }
+
+  async getSalaryChangeRequests(req, res, next) {
+    try {
+      const salaryChangeService = require('../services/salary_change.service');
+      const { status, employee_id } = req.query;
+      const list = await salaryChangeService.listChangeRequests({ status, employee_id });
+      return res.status(200).json({ success: true, data: list });
+    } catch (err) {
+      logger.error('Error fetching salary change requests:', err);
+      next(err);
+    }
+  }
+
+  async submitSalaryChangeRequest(req, res, next) {
+    try {
+      const salaryChangeService = require('../services/salary_change.service');
+      const { employeeId } = req.params;
+      const actorId = req.employee?.id || req.user?.id;
+      const { isSuperAdmin } = require('../middleware/rbac.middleware');
+      const isMgmt = isSuperAdmin(req.employee) ||
+        (req.employee?.permissions || []).includes('payroll:approve_salary_change');
+      const result = await salaryChangeService.submitChangeRequest(employeeId, req.body, actorId, {
+        isManagementApprover: isMgmt,
+      });
+      return res.status(result.pending_approval ? 202 : 200).json({
         success: true,
-        message: 'Salary structure updated successfully',
-        data: {
-          structure: resultRecord,
-          breakdown: calc,
-        },
+        pending_approval: result.pending_approval,
+        message: result.pending_approval
+          ? 'Salary change request submitted for Management approval'
+          : 'Salary change approved and applied by Management',
+        data: result,
       });
     } catch (err) {
-      await t.rollback();
-      logger.error('Error updating employee salary structure:', err);
+      logger.error('Error submitting salary change request:', err);
+      next(err);
+    }
+  }
+
+  async approveSalaryChangeRequest(req, res, next) {
+    try {
+      const salaryChangeService = require('../services/salary_change.service');
+      const { id } = req.params;
+      const actorId = req.employee?.id || req.user?.id;
+      const result = await salaryChangeService.approveChangeRequest(
+        id,
+        actorId,
+        req.body?.management_remarks || req.body?.remarks || '',
+        {
+          role: req.employee?.role,
+          roleName: req.employee?.roleDetails?.name,
+        }
+      );
+      return res.status(200).json({
+        success: true,
+        message: 'Salary change approved and applied to active employee structure',
+        data: result,
+      });
+    } catch (err) {
+      logger.error('Error approving salary change request:', err);
+      next(err);
+    }
+  }
+
+  async rejectSalaryChangeRequest(req, res, next) {
+    try {
+      const salaryChangeService = require('../services/salary_change.service');
+      const { id } = req.params;
+      const actorId = req.employee?.id || req.user?.id;
+      const result = await salaryChangeService.rejectChangeRequest(
+        id,
+        actorId,
+        req.body?.rejection_reason || req.body?.reason || ''
+      );
+      return res.status(200).json({
+        success: true,
+        message: 'Salary change request rejected',
+        data: result,
+      });
+    } catch (err) {
+      logger.error('Error rejecting salary change request:', err);
       next(err);
     }
   }
@@ -709,6 +787,45 @@ class SalaryStructureController {
     } catch (err) {
       await t.rollback();
       logger.error('Error importing client excel:', err);
+      next(err);
+    }
+  }
+
+  /**
+   * POST /api/v1/payroll/pt-slabs
+   */
+  async upsertPTSlab(req, res, next) {
+    try {
+      const { id, state, state_short, gender = 'All', salary_from = 0, salary_to = null, monthly_tax = 0, yearly_tax = 0, is_applicable = true } = req.body;
+      if (!state || !state_short) {
+        return res.status(400).json({ success: false, message: 'State name and state short code are required' });
+      }
+      let record;
+      if (id) {
+        record = await ProfessionalTaxSlab.findByPk(id);
+        if (!record) return res.status(404).json({ success: false, message: 'PT slab not found' });
+        await record.update({ state, state_short: state_short.toUpperCase(), gender, salary_from, salary_to: salary_to === '' ? null : salary_to, monthly_tax, yearly_tax, is_applicable });
+      } else {
+        record = await ProfessionalTaxSlab.create({ state, state_short: state_short.toUpperCase(), gender, salary_from, salary_to: salary_to === '' ? null : salary_to, monthly_tax, yearly_tax, is_applicable });
+      }
+      return res.status(200).json({ success: true, message: id ? 'PT slab updated' : 'PT slab created', data: record });
+    } catch (err) {
+      logger.error('Error upserting PT slab:', err);
+      next(err);
+    }
+  }
+
+  /**
+   * DELETE /api/v1/payroll/pt-slabs/:id
+   */
+  async deletePTSlab(req, res, next) {
+    try {
+      const slab = await ProfessionalTaxSlab.findByPk(req.params.id);
+      if (!slab) return res.status(404).json({ success: false, message: 'PT slab not found' });
+      await slab.destroy();
+      return res.status(200).json({ success: true, message: 'PT slab deleted' });
+    } catch (err) {
+      logger.error('Error deleting PT slab:', err);
       next(err);
     }
   }

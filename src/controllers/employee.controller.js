@@ -187,8 +187,32 @@ class EmployeeController {
       const { id } = req.params;
       const salaryData = req.body;
       const updatedBy = req.employee.id;
+      const { SalaryStructure, Employee } = require('../models');
+      const emp = await Employee.findByPk(id, { attributes: ['id', 'fixed_gross'] });
+      const existingStruct = await SalaryStructure.findOne({ where: { employee_id: id }, attributes: ['id'] });
+
+      // If employee already has a salary structure or fixed_gross > 0, enforce Management Prior Approval workflow
+      if (existingStruct || (emp && Number(emp.fixed_gross) > 0)) {
+        const salaryChangeService = require('../services/salary_change.service');
+        const { isSuperAdmin } = require('../middleware/rbac.middleware');
+        const isMgmt = isSuperAdmin(req.employee) ||
+          (req.employee.permissions || []).includes('payroll:approve_salary_change');
+        const result = await salaryChangeService.submitChangeRequest(id, salaryData, updatedBy, {
+          isManagementApprover: isMgmt,
+        });
+        return success(
+          res,
+          result.pending_approval
+            ? 'Salary change submitted for Management approval'
+            : 'Salary structure updated and logged with Management approval',
+          result,
+          result.pending_approval ? 202 : 200
+        );
+      }
+
+      // Initial salary setup for new employee without structure
       const result = await employeeService.updateSalaryStructure(id, salaryData, updatedBy);
-      return success(res, 'Salary structure updated', result, 201);
+      return success(res, 'Initial salary structure configured', result, 201);
     } catch (err) {
       logger.error(`Update employee salary error: ${err.message}`);
       return next(err);
@@ -367,8 +391,8 @@ class EmployeeController {
           'Statutory Bonus Monthly (₹)': Number(struct.statutory_bonus) || Math.round(basicSalary * 0.0833),
           'Employee PF (12%) Monthly (₹)': Number(struct.employee_pf) || Math.round(basicSalary * 0.12),
           'Employee ESIC (0.75%) Monthly (₹)': Number(struct.employee_esic) || (fixedGross <= 21000 ? Math.round(fixedGross * 0.0075) : 0),
-          'Professional Tax (₹)': Number(struct.pt_amount) || 208,
-          'Net Take Home Monthly (₹)': Number(struct.net_take_home) || (fixedGross - (Number(struct.employee_pf) || Math.round(basicSalary * 0.12)) - (fixedGross <= 21000 ? Math.round(fixedGross * 0.0075) : 0) - (Number(struct.pt_amount) || 208)),
+          'Professional Tax (₹)': struct.pt_applicable === false ? 0 : (Number(struct.pt_amount) || 0),
+          'Net Take Home Monthly (₹)': Number(struct.net_take_home) || (fixedGross - (Number(struct.employee_pf) || Math.round(basicSalary * 0.12)) - (fixedGross <= 21000 ? Math.round(fixedGross * 0.0075) : 0) - (struct.pt_applicable === false ? 0 : (Number(struct.pt_amount) || 0))),
           'Shift Timing': `${emp.shift_start_time || '09:30'} - ${emp.shift_end_time || '18:30'}`,
           'Documents On File': docsList,
           'Self-Onboarding Form Status': matchedInv.status ? matchedInv.status.toUpperCase() : (emp.aadhaar_number ? 'VERIFIED' : 'PENDING_SUBMISSION'),
@@ -431,7 +455,7 @@ class EmployeeController {
         const bonus = Number(struct.statutory_bonus) || Math.round(basic * 0.0833);
         const eePf = Number(struct.employee_pf) || Math.round(basic * 0.12);
         const eeEsic = Number(struct.employee_esic) || (gross <= 21000 ? Math.round(gross * 0.0075) : 0);
-        const pt = Number(struct.pt_amount) || 208;
+        const pt = struct.pt_applicable === false ? 0 : (Number(struct.pt_amount) || 0);
         const netTakeHome = Number(struct.net_take_home) || (gross - eePf - eeEsic - pt);
 
         return {

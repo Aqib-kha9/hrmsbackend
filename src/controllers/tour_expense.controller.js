@@ -1,4 +1,5 @@
 const tourExpenseService = require('../services/tour_expense.service');
+const { isSuperAdmin } = require('../middleware/rbac.middleware');
 const { success } = require('../utils/response');
 const logger = require('../utils/logger');
 
@@ -7,9 +8,10 @@ class TourExpenseController {
     try {
       const { status, search, company_id, office_id, page, limit } = req.query;
       const employeeId = req.employee.id;
-      const role = req.employee.role;
-      // Check if user has admin/hr role or manager privileges
-      const isManagerial = ['admin', 'hr', 'manager'].includes(role);
+      const role = String(req.employee.role || '').toLowerCase();
+      const isManagerial = isSuperAdmin(req.employee) ||
+        ['admin', 'super_admin', 'hr', 'manager'].includes(role) ||
+        (req.employee.permissions || []).includes('tour_expenses:approve');
 
       const result = await tourExpenseService.getAllClaims({
         status,
@@ -33,6 +35,13 @@ class TourExpenseController {
     try {
       const { id } = req.params;
       const result = await tourExpenseService.getClaimById(id);
+      const role = String(req.employee.role || '').toLowerCase();
+      const isManagerial = isSuperAdmin(req.employee) ||
+        ['admin', 'super_admin', 'hr', 'manager'].includes(role) ||
+        (req.employee.permissions || []).includes('tour_expenses:approve');
+      if (!isManagerial && Number(result.employee_id) !== Number(req.employee.id)) {
+        return res.status(403).json({ success: false, message: 'Access denied' });
+      }
       return success(res, 'Tour expense claim fetched', result, 200);
     } catch (err) {
       logger.error(`Get claim by ID error: ${err.message}`);
@@ -56,8 +65,16 @@ class TourExpenseController {
     try {
       const { id } = req.params;
       const approverId = req.employee.id;
-      const result = await tourExpenseService.approveClaim(id, approverId);
-      return success(res, 'Tour expense claim approved successfully', result, 200);
+      const remarks = req.body?.remarks || '';
+      const result = await tourExpenseService.approveClaim(id, approverId, remarks);
+      return success(
+        res,
+        result.status === 'pending'
+          ? `Expense claim approved for Level ${Math.max(1, (result.current_level || 2) - 1)} and forwarded to ${result.next_approver_role || 'next level'}`
+          : 'Tour expense claim approved successfully',
+        result,
+        200
+      );
     } catch (err) {
       logger.error(`Approve claim error: ${err.message}`);
       return next(err);

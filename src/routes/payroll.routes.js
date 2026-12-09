@@ -1,7 +1,7 @@
 const express = require('express');
 const router = express.Router();
 const { authenticate } = require('../middleware/auth.middleware');
-const { authorize, selfOrAdmin, requirePermission } = require('../middleware/role.middleware');
+const { authorize, selfOrAdmin, requirePermission, requireAnyPermission } = require('../middleware/role.middleware');
 const { validate } = require('../middleware/validate.middleware');
 const {
   payslipQuerySchema,
@@ -26,6 +26,14 @@ router.post('/calculate-ctc', (req, res, next) => salaryStructureController.calc
 router.get('/minimum-wages', (req, res, next) => salaryStructureController.getMinimumWages(req, res, next));
 router.post('/minimum-wages', requirePermission('payroll:update'), (req, res, next) => salaryStructureController.updateMinimumWage(req, res, next));
 router.get('/pt-slabs', (req, res, next) => salaryStructureController.getPTSlabs(req, res, next));
+router.post('/pt-slabs', requirePermission('payroll:update'), (req, res, next) => salaryStructureController.upsertPTSlab(req, res, next));
+router.delete('/pt-slabs/:id', requirePermission('payroll:update'), (req, res, next) => salaryStructureController.deletePTSlab(req, res, next));
+
+// ── Salary Change Requests & Management Prior Approval Workflow ──
+router.get('/salary-change-requests', requirePermission('payroll:read'), (req, res, next) => salaryStructureController.getSalaryChangeRequests(req, res, next));
+router.post('/salary-change-requests/:employeeId', requireAnyPermission('payroll:manage_salary_request', 'payroll:update'), (req, res, next) => salaryStructureController.submitSalaryChangeRequest(req, res, next));
+router.post('/salary-change-requests/:id/approve', requirePermission('payroll:approve_salary_change'), (req, res, next) => salaryStructureController.approveSalaryChangeRequest(req, res, next));
+router.post('/salary-change-requests/:id/reject', requirePermission('payroll:approve_salary_change'), (req, res, next) => salaryStructureController.rejectSalaryChangeRequest(req, res, next));
 
 // ── Employee Salary Structure Roster & Bulk Management ──
 router.get('/salary-structures', requirePermission('payroll:read'), (req, res, next) => salaryStructureController.getSalaryStructures(req, res, next));

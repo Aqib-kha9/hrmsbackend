@@ -2,6 +2,8 @@ const { TourExpense, TourExpensePolicy, Employee, Office, Company } = require('.
 const { AppError } = require('../middleware/error.middleware');
 const { Op } = require('sequelize');
 const logger = require('../utils/logger');
+const approvalMatrixService = require('./approval_matrix.service');
+const notificationService = require('./notification.service');
 
 class TourExpenseService {
   async getAllClaims({ status, search, company_id, office_id, page = 1, limit = 20, employeeId = null, isManagerial = false }) {
@@ -69,8 +71,10 @@ class TourExpenseService {
     const totalClaims = allUserClaims.length;
     const pendingCount = allUserClaims.filter(c => c.status === 'pending').length;
 
+    const enrichedRows = await approvalMatrixService.attachLogs('expense', rows);
+
     return {
-      data: rows,
+      data: enrichedRows,
       stats: {
         totalClaims,
         totalApproved,
@@ -110,7 +114,8 @@ class TourExpenseService {
       throw new AppError('Tour expense claim not found', 404);
     }
 
-    return claim;
+    const [enriched] = await approvalMatrixService.attachLogs('expense', [claim]);
+    return enriched;
   }
 
   async createClaim(employeeId, claimData) {
@@ -125,18 +130,41 @@ class TourExpenseService {
     }
     const claim_code = `TE${String(lastId + 1).padStart(3, '0')}`;
 
+    const applicant = await Employee.findByPk(employeeId, {
+      attributes: ['id', 'name', 'department', 'hr_manager'],
+    });
+    const chainInfo = await approvalMatrixService.resolveApprovalChain('expense', applicant, {
+      amount: Number(claimData.amount) || 0,
+    });
+
     const claim = await TourExpense.create({
       ...claimData,
       claim_code,
       employee_id: employeeId,
       status: 'pending',
+      current_level: 1,
+      total_levels: chainInfo.totalLevels,
+      approval_chain: chainInfo.steps,
+      next_approver_role: chainInfo.firstStep?.role_name || null,
+      next_approver_id: chainInfo.firstStep?.employee_id || null,
     });
+
+    if (chainInfo.firstStep?.employee_id) {
+      notificationService.createNotification(
+        chainInfo.firstStep.employee_id,
+        'Expense Approval Required (Level 1)',
+        `${applicant?.name || 'An employee'} submitted expense claim ${claim_code} (₹${claimData.amount}). Pending ${chainInfo.firstStep.label}.`,
+        'info',
+        'tour',
+        '/tour'
+      ).catch(() => {});
+    }
 
     logger.info(`Tour expense claim ${claim_code} created by employee ID ${employeeId}`);
     return this.getClaimById(claim.id);
   }
 
-  async approveClaim(id, approverId) {
+  async approveClaim(id, approverId, remarks = '') {
     const claim = await TourExpense.findByPk(id);
     if (!claim) {
       throw new AppError('Tour expense claim not found', 404);
@@ -146,13 +174,54 @@ class TourExpenseService {
       throw new AppError(`Claim status is already ${claim.status}`, 400);
     }
 
+    const stepResult = await approvalMatrixService.processLevelAction({
+      module: 'expense',
+      record: claim,
+      action: 'approved',
+      approverId,
+      remarks,
+    });
+
+    if (!stepResult.isFinal) {
+      await claim.update({
+        current_level: stepResult.nextLevel,
+        next_approver_role: stepResult.nextStep?.role_name || null,
+        next_approver_id: stepResult.nextStep?.employee_id || null,
+      });
+
+      if (stepResult.nextStep?.employee_id) {
+        notificationService.createNotification(
+          stepResult.nextStep.employee_id,
+          `Expense Approval Required (Level ${stepResult.nextLevel})`,
+          `Expense claim ${claim.claim_code} passed ${stepResult.completedLabel} and awaits your Level ${stepResult.nextLevel} approval.`,
+          'info',
+          'tour',
+          '/tour'
+        ).catch(() => {});
+      }
+
+      logger.info(`Tour expense claim ${claim.claim_code} approved at level ${stepResult.completedLevel} by ID ${approverId}`);
+      return this.getClaimById(id);
+    }
+
     await claim.update({
       status: 'approved',
       approved_by: approverId,
       approved_at: new Date(),
+      next_approver_role: null,
+      next_approver_id: null,
     });
 
-    logger.info(`Tour expense claim ${claim.claim_code} approved by ID ${approverId}`);
+    notificationService.createNotification(
+      claim.employee_id,
+      'Expense Claim Approved',
+      `Your tour expense claim ${claim.claim_code} (₹${claim.amount}) has been fully approved.`,
+      'success',
+      'tour',
+      '/tour'
+    ).catch(() => {});
+
+    logger.info(`Tour expense claim ${claim.claim_code} fully approved by ID ${approverId}`);
     return this.getClaimById(id);
   }
 
@@ -166,12 +235,31 @@ class TourExpenseService {
       throw new AppError(`Claim status is already ${claim.status}`, 400);
     }
 
+    await approvalMatrixService.processLevelAction({
+      module: 'expense',
+      record: claim,
+      action: 'rejected',
+      approverId: rejecterId,
+      remarks: reason || '',
+    });
+
     await claim.update({
       status: 'rejected',
       rejected_reason: reason,
       approved_by: rejecterId,
-      approved_at: new Date(), // Storing reject info here
+      approved_at: new Date(),
+      next_approver_role: null,
+      next_approver_id: null,
     });
+
+    notificationService.createNotification(
+      claim.employee_id,
+      'Expense Claim Rejected',
+      `Your tour expense claim ${claim.claim_code} was declined. Reason: ${reason || 'N/A'}`,
+      'error',
+      'tour',
+      '/tour'
+    ).catch(() => {});
 
     logger.info(`Tour expense claim ${claim.claim_code} rejected by ID ${rejecterId}`);
     return this.getClaimById(id);

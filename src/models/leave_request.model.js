@@ -72,6 +72,27 @@ const LeaveRequest = sequelize.define('LeaveRequest', {
     allowNull: true,
     comment: 'YYYY-MM when this leave was adjusted/deducted in payroll',
   },
+  // ── Multi-Level Approval Matrix State ──
+  current_level: {
+    type: DataTypes.INTEGER,
+    defaultValue: 1,
+  },
+  total_levels: {
+    type: DataTypes.INTEGER,
+    defaultValue: 1,
+  },
+  approval_chain: {
+    type: DataTypes.JSON,
+    allowNull: true,
+  },
+  next_approver_role: {
+    type: DataTypes.STRING(50),
+    allowNull: true,
+  },
+  next_approver_id: {
+    type: DataTypes.INTEGER,
+    allowNull: true,
+  },
 }, {
   tableName: 'leave_requests',
   timestamps: true,

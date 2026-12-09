@@ -119,6 +119,31 @@ async function startServer() {
       // Table or column may not exist yet
     }
 
+    // Safe column additions for compliance, Metro HRA, and multi-level approval matrix
+    const safeAlterStatements = [
+      "ALTER TABLE `offices` ADD COLUMN `is_metro` TINYINT(1) DEFAULT 0",
+      "ALTER TABLE `salary_structures` ADD COLUMN `structure_mode` ENUM('standard', 'manual') DEFAULT 'standard'",
+      "ALTER TABLE `salary_structures` ADD COLUMN `is_metro` TINYINT(1) DEFAULT 0",
+      "ALTER TABLE `salary_structures` ADD COLUMN `change_reason` TEXT NULL",
+      "ALTER TABLE `leave_requests` ADD COLUMN `current_level` INT DEFAULT 1",
+      "ALTER TABLE `leave_requests` ADD COLUMN `total_levels` INT DEFAULT 1",
+      "ALTER TABLE `leave_requests` ADD COLUMN `approval_chain` JSON NULL",
+      "ALTER TABLE `leave_requests` ADD COLUMN `next_approver_role` VARCHAR(50) NULL",
+      "ALTER TABLE `leave_requests` ADD COLUMN `next_approver_id` INT NULL",
+      "ALTER TABLE `tour_expenses` ADD COLUMN `current_level` INT DEFAULT 1",
+      "ALTER TABLE `tour_expenses` ADD COLUMN `total_levels` INT DEFAULT 1",
+      "ALTER TABLE `tour_expenses` ADD COLUMN `approval_chain` JSON NULL",
+      "ALTER TABLE `tour_expenses` ADD COLUMN `next_approver_role` VARCHAR(50) NULL",
+      "ALTER TABLE `tour_expenses` ADD COLUMN `next_approver_id` INT NULL",
+    ];
+    for (const stmt of safeAlterStatements) {
+      try {
+        await sequelize.query(stmt);
+      } catch (e) {
+        // Column already exists or table not yet created
+      }
+    }
+
     // Sync models (alter: true adds missing columns without data loss)
     const forceSync = process.env.DB_SYNC_FORCE === 'true';
     const alterSync = process.env.DB_SYNC_ALTER === 'true';
@@ -131,23 +156,21 @@ async function startServer() {
       logger.info('✅ Database models synced with safe sync() fallback');
     }
 
-    // Ensure AttendanceRegularization table is created
-    try {
-      if (models.AttendanceRegularization) {
-        await models.AttendanceRegularization.sync();
-        logger.info('✅ AttendanceRegularization table synced');
+    // Ensure new governance & approval tables are created
+    for (const modelName of ['AttendanceRegularization', 'SalaryChangeRequest', 'ApprovalMatrixConfig', 'ApprovalActionLog']) {
+      try {
+        if (models[modelName]) {
+          await models[modelName].sync();
+        }
+      } catch (syncTblErr) {
+        logger.warn(`${modelName} sync warning:`, syncTblErr.message);
       }
-    } catch (regErr) {
-      logger.warn('AttendanceRegularization sync warning:', regErr.message);
     }
 
-    // Ensure RBAC system roles and permissions exist
+    // Ensure RBAC system roles and permissions are up to date (idempotent)
     try {
-      const roleCount = await models.Role.count();
-      if (roleCount === 0) {
-        const { seedRBAC } = require('./seeders/seed_rbac');
-        await seedRBAC();
-      }
+      const { seedRBAC } = require('./seeders/seed_rbac');
+      await seedRBAC();
 
       // Auto-sync legacy employees missing role_id to corresponding System Role
       const nullRoleEmployees = await models.Employee.findAll({ where: { role_id: null } });
@@ -174,12 +197,14 @@ async function startServer() {
       logger.warn('RBAC auto-seed check:', rbacErr.message);
     }
 
-    // Ensure Minimum Wages & PT Slabs master data is seeded
+    // Ensure Minimum Wages, PT Slabs & Default Approval Matrix are seeded
     try {
       const { seedMinimumWagesAndPt } = require('./seeders/seed_minimum_wages_and_pt');
       await seedMinimumWagesAndPt();
+      const approvalMatrixService = require('./services/approval_matrix.service');
+      await approvalMatrixService.seedDefaultMatrices();
     } catch (mwErr) {
-      logger.warn('Minimum Wages / PT auto-seed warning:', mwErr.message);
+      logger.warn('Minimum Wages / PT / Matrix auto-seed warning:', mwErr.message);
     }
 
     // Start Express server

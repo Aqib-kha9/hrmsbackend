@@ -14,6 +14,7 @@ const createOfficeSchema = Joi.object({
   address: Joi.string().trim().allow('', null).optional(),
   city: Joi.string().trim().max(100).allow('', null).optional(),
   state: Joi.string().trim().max(100).allow('', null).optional(),
+  is_metro: Joi.boolean().optional(),
   latitude: Joi.number().min(-90).max(90).required().messages({
     'any.required': 'Latitude is required for geo-fencing',
     'number.min': 'Latitude must be at least -90',
@@ -42,6 +43,7 @@ const updateOfficeSchema = Joi.object({
   address: Joi.string().trim().allow('', null).optional(),
   city: Joi.string().trim().max(100).allow('', null).optional(),
   state: Joi.string().trim().max(100).allow('', null).optional(),
+  is_metro: Joi.boolean().optional(),
   latitude: Joi.number().min(-90).max(90).optional(),
   longitude: Joi.number().min(-180).max(180).optional(),
   radius_meters: Joi.number().min(GEO_FENCE.MIN_RADIUS || 10).max(GEO_FENCE.MAX_RADIUS).optional(),

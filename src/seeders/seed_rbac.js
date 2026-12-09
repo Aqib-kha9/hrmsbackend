@@ -65,7 +65,10 @@ const MODULE_PERMISSIONS = {
   PAYROLL: [
     { action: 'CREATE', slug: 'payroll:create', desc: 'Run payroll batches and generate draft payslips' },
     { action: 'READ', slug: 'payroll:read', desc: 'View payroll registers, salary revisions, and payslips' },
-    { action: 'UPDATE', slug: 'payroll:update', desc: 'Modify salary structures, bonuses, and deductions' },
+    { action: 'VIEW_COMPONENTS', slug: 'payroll:view_components', desc: 'View detailed salary component breakup on payslips and profile' },
+    { action: 'MANAGE_SALARY_REQUEST', slug: 'payroll:manage_salary_request', desc: 'Submit salary structure change requests for Management approval' },
+    { action: 'APPROVE_SALARY_CHANGE', slug: 'payroll:approve_salary_change', desc: 'Management authority to approve or reject salary/component changes' },
+    { action: 'UPDATE', slug: 'payroll:update', desc: 'Modify payroll entries, bonuses, and deductions' },
     { action: 'DELETE', slug: 'payroll:delete', desc: 'Void or cancel unfinalized payroll runs' },
     { action: 'APPROVE', slug: 'payroll:approve', desc: 'Lock and finalize monthly payroll batches' },
     { action: 'EXPORT', slug: 'payroll:export', desc: 'Download bank transfer files, PF/ESIC ECRs, and payslip PDFs' },
@@ -206,6 +209,7 @@ async function seedRBAC() {
     }
 
     // HR: Employees, Onboarding, Attendance, Locations (read), Leave, Payroll, Loans, Letters, Reports, Settings (read)
+    // Note: HR receives payroll:manage_salary_request (submit for Management approval), NOT payroll:approve_salary_change
     const hrRole = roleMap.get('HR');
     const hrSlugs = [
       'dashboard:read',
@@ -214,7 +218,7 @@ async function seedRBAC() {
       'attendance:create', 'attendance:read', 'attendance:update', 'attendance:approve', 'attendance:export',
       'locations:read',
       'leave:create', 'leave:read', 'leave:update', 'leave:approve',
-      'payroll:create', 'payroll:read', 'payroll:update', 'payroll:approve', 'payroll:export',
+      'payroll:create', 'payroll:read', 'payroll:view_components', 'payroll:manage_salary_request', 'payroll:update', 'payroll:approve', 'payroll:export',
       'loans:create', 'loans:read', 'loans:update', 'loans:approve',
       'performance:read', 'performance:update',
       'letters:create', 'letters:read', 'letters:update',
@@ -251,18 +255,25 @@ async function seedRBAC() {
       }
     }
 
-    // EMPLOYEE: Self service
+    // EMPLOYEE: Self service (can view own component breakup on Payslips/Profile, NOT company-wide Payroll Ledger/Roster)
     const employeeRole = roleMap.get('EMPLOYEE');
     const employeeSlugs = [
       'dashboard:read',
       'attendance:create', 'attendance:read',
       'leave:create', 'leave:read', 'leave:delete',
       'loans:create', 'loans:read',
-      'payroll:read',
+      'payroll:view_components',
       'performance:read',
       'letters:read',
       'tour_expenses:create', 'tour_expenses:read',
     ];
+    // Revoke company-wide payroll:read from EMPLOYEE role if previously seeded
+    const payrollReadPerm = permissionMap.get('payroll:read');
+    if (employeeRole && payrollReadPerm) {
+      await RolePermission.destroy({
+        where: { role_id: employeeRole.id, permission_id: payrollReadPerm.id },
+      });
+    }
     for (const slug of employeeSlugs) {
       const perm = permissionMap.get(slug);
       if (perm) {

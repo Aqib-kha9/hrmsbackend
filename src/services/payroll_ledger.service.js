@@ -4,6 +4,7 @@ const { Op } = require('sequelize');
 const logger = require('../utils/logger');
 const { PAGINATION, PT_SLABS } = require('../utils/constants');
 const { getWeekendDays, getHolidaysInMonth, countWorkingDaysInMonth, countElapsedWorkingDays, getPTSlabs } = require('../utils/payrollHelper');
+const { calculateProfessionalTax, isMetroLocation } = require('../utils/salaryCalculatorEngine');
 const notificationService = require('./notification.service');
 const payslipPdfService = require('./payslip_pdf.service');
 const emailService = require('./email.service');
@@ -82,10 +83,12 @@ class PayrollLedgerService {
 
     const fixedGross = Number(row.fixed_gross) || 0;
 
-    // 50% Basic Salary formula & component breakup (Req 2.4)
-    const fixedBasic = Math.round(fixedGross * 0.50);
+    // Preserve stored SalaryStructure breakup (50% CTC / MinWage / Manual) and Metro HRA (50% vs 40%)
+    const isMetro = Boolean(row.is_metro || (row.hra_pct != null && Number(row.hra_pct) >= 0.49));
+    const hraPct = Number(row.hra_pct) > 0 ? Number(row.hra_pct) : (isMetro ? 0.50 : 0.40);
+    const fixedBasic = Number(row.basic_salary) > 0 ? Number(row.basic_salary) : Math.round(fixedGross * 0.50);
     const hraApplicable = row.hra_applicable !== false;
-    const fixedHra = hraApplicable ? Math.round(fixedBasic * 0.40) : 0;
+    const fixedHra = !hraApplicable ? 0 : (Number(row.hra) > 0 ? Number(row.hra) : Math.round(fixedBasic * hraPct));
     const fixedConv = Number(row.conveyance) || 0;
     const fixedMed = Number(row.medical_allowance) || 0;
     const fixedSpec = Number(row.special_allowance) || 0;
@@ -157,15 +160,20 @@ class PayrollLedgerService {
       }
     }
 
-    // PT — lookup from settings
+    // PT — State + Gender aware local rules lookup
     let pt = 0;
     if (row.pt_applicable !== false) {
       const activeSlabs = slabs || PT_SLABS;
-      for (const slab of activeSlabs) {
-        const toVal = slab.to === null || slab.to === undefined ? Infinity : slab.to;
-        if (proratedGross >= slab.from && proratedGross <= toVal) {
-          pt = slab.amount;
-          break;
+      const hasStateTaggedSlabs = Array.isArray(activeSlabs) && activeSlabs.some((s) => s.state || s.state_short || s.stateShort);
+      if (hasStateTaggedSlabs) {
+        pt = Math.round(calculateProfessionalTax(proratedGross, row.state || 'MP', row.gender || 'All', activeSlabs));
+      } else {
+        for (const slab of activeSlabs) {
+          const toVal = slab.to === null || slab.to === undefined ? Infinity : slab.to;
+          if (proratedGross >= slab.from && proratedGross <= toVal) {
+            pt = slab.amount;
+            break;
+          }
         }
       }
     }
@@ -319,12 +327,20 @@ class PayrollLedgerService {
 
       const activeStructure = this._getActiveStructure(emp);
       const ptApplicable = activeStructure ? (activeStructure.pt_applicable !== false) : true;
+      const resolvedState = activeStructure?.state || emp.office?.state || emp.office?.city || emp.location || 'MP';
+      const resolvedIsMetro = activeStructure?.is_metro ?? emp.office?.is_metro ?? isMetroLocation(emp.office?.city || emp.office?.name || emp.location);
 
       const baseData = {
         ...emp.toJSON(),
         ...entry.toJSON(),
         loan_deduction: loanDeduction,
         fixed_gross: activeStructure?.fixed_gross || emp.fixed_gross,
+        basic_salary: activeStructure?.basic_salary || emp.basic_salary,
+        hra: activeStructure?.hra,
+        hra_pct: activeStructure?.hra_pct,
+        is_metro: resolvedIsMetro,
+        state: resolvedState,
+        gender: emp.gender || 'All',
         pf_applicable: activeStructure ? activeStructure.pf_applicable : emp.pf_applicable,
         pf_ceiling: activeStructure ? activeStructure.pf_ceiling : emp.pf_ceiling,
         esic_applicable: activeStructure ? activeStructure.esic_applicable : emp.esic_applicable,
@@ -1453,6 +1469,12 @@ class PayrollLedgerService {
 
       const row = {
         fixed_gross: structure?.fixed_gross || emp.fixed_gross || 0,
+        basic_salary: structure?.basic_salary || emp.basic_salary,
+        hra: structure?.hra,
+        hra_pct: structure?.hra_pct,
+        is_metro: structure?.is_metro ?? emp.office?.is_metro ?? isMetroLocation(emp.office?.city || emp.office?.name || emp.location),
+        state: structure?.state || emp.office?.state || emp.office?.city || emp.location || 'MP',
+        gender: emp.gender || 'All',
         pf_applicable: structure?.pf_applicable ?? emp.pf_applicable,
         pf_ceiling: structure?.pf_ceiling ?? emp.pf_ceiling,
         pf_contribution_mode: structure?.pf_contribution_mode || emp.pf_contribution_mode,
@@ -1463,6 +1485,7 @@ class PayrollLedgerService {
         esic_employee_rate: structure?.esic_employee_rate ?? 0.0075,
         esic_employer_rate: structure?.esic_employer_rate ?? 0.0325,
         pt_applicable: structure?.pt_applicable !== false,
+        hra_applicable: structure ? structure.hra_applicable : (emp.hra_applicable !== false),
         absent_days: entry.absent_days,
         leave_adjustment_days: entry.leave_adjustment_days,
         leave_carry_forward_days: entry.leave_carry_forward_days,
@@ -1474,6 +1497,8 @@ class PayrollLedgerService {
         other_deduction: entry.other_deduction,
         conveyance: structure?.conveyance || 0,
         medical_allowance: structure?.medical_allowance || 0,
+        special_allowance: structure?.special_allowance || 0,
+        performance_allowance: structure?.performance_allowance || emp.performance_allowance || 0,
       };
 
       const calc = this._calculateRow(row, dynamicDays, ptSlabs);
@@ -1584,6 +1609,12 @@ class PayrollLedgerService {
 
     const row = {
       fixed_gross: structure?.fixed_gross || emp.fixed_gross || 0,
+      basic_salary: structure?.basic_salary || emp.basic_salary,
+      hra: structure?.hra,
+      hra_pct: structure?.hra_pct,
+      is_metro: structure?.is_metro ?? emp.office?.is_metro ?? isMetroLocation(emp.office?.city || emp.office?.name || emp.location),
+      state: structure?.state || emp.office?.state || emp.office?.city || emp.location || 'MP',
+      gender: emp.gender || 'All',
       pf_applicable: structure?.pf_applicable ?? emp.pf_applicable,
       pf_ceiling: structure?.pf_ceiling ?? emp.pf_ceiling,
       pf_contribution_mode: structure?.pf_contribution_mode || emp.pf_contribution_mode,

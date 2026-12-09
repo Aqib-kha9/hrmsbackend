@@ -3,6 +3,7 @@ const { Op } = require('sequelize');
 const logger = require('../utils/logger');
 const { PT_SLABS } = require('../utils/constants');
 const { getWeekendDays, getHolidaysInMonth, countWorkingDaysInMonth, countElapsedWorkingDays, getPTSlabs } = require('../utils/payrollHelper');
+const { calculateProfessionalTax } = require('../utils/salaryCalculatorEngine');
 
 /**
  * Report service — production-grade report data aggregator.
@@ -44,10 +45,12 @@ class ReportService {
     const elapsed = elapsedWorkingDays != null ? Math.min(elapsedWorkingDays, D) : D;
     const payableDays = Math.max(0, elapsed - (row.absent_days || 0));
     const fixedGross = Number(row.fixed_gross) || 0;
-
-    const fixedBasic = Math.round(fixedGross * 0.40);
-    const fixedHra = Math.round(fixedBasic * 0.40);
-    const fixedOther = fixedGross - fixedBasic - fixedHra;
+    const isMetro = Boolean(row.is_metro || (row.hra_pct != null && Number(row.hra_pct) >= 0.49));
+    const hraPct = Number(row.hra_pct) > 0 ? Number(row.hra_pct) : (isMetro ? 0.50 : 0.40);
+    const fixedBasic = Number(row.basic_salary) > 0 ? Number(row.basic_salary) : Math.round(fixedGross * 0.50);
+    const hraApplicable = row.hra_applicable !== false;
+    const fixedHra = !hraApplicable ? 0 : (Number(row.hra) > 0 ? Number(row.hra) : Math.round(fixedBasic * hraPct));
+    const fixedOther = Math.max(0, fixedGross - fixedBasic - fixedHra);
 
     const basic = Math.round((fixedBasic / D) * payableDays);
     const hra = Math.round((fixedHra / D) * payableDays);
@@ -76,15 +79,20 @@ class ReportService {
       esiEmployer = Math.ceil(totalEarnings * 0.0325);
     }
 
-    // PT
+    // PT (State + Gender aware)
     let pt = 0;
     if (row.pt_applicable !== false) {
       const activeSlabs = slabs || PT_SLABS;
-      for (const slab of activeSlabs) {
-        const toVal = slab.to === null || slab.to === undefined ? Infinity : slab.to;
-        if (proratedGross >= slab.from && proratedGross <= toVal) {
-          pt = slab.amount;
-          break;
+      const hasStateTaggedSlabs = Array.isArray(activeSlabs) && activeSlabs.some((s) => s.state || s.state_short || s.stateShort);
+      if (hasStateTaggedSlabs) {
+        pt = Math.round(calculateProfessionalTax(proratedGross, row.state || 'MP', row.gender || 'All', activeSlabs));
+      } else {
+        for (const slab of activeSlabs) {
+          const toVal = slab.to === null || slab.to === undefined ? Infinity : slab.to;
+          if (proratedGross >= slab.from && proratedGross <= toVal) {
+            pt = slab.amount;
+            break;
+          }
         }
       }
     }
@@ -192,6 +200,13 @@ class ReportService {
 
       const calc = this._calculateRow({
         fixed_gross: fixedGross,
+        basic_salary: activeStructure?.basic_salary || emp.basic_salary,
+        hra: activeStructure?.hra,
+        hra_pct: activeStructure?.hra_pct,
+        is_metro: activeStructure?.is_metro ?? emp.office?.is_metro ?? false,
+        hra_applicable: activeStructure ? activeStructure.hra_applicable : (emp.hra_applicable !== false),
+        state: activeStructure?.state || emp.office?.state || emp.office?.city || 'MP',
+        gender: emp.gender || 'All',
         pf_applicable: pfApplicable,
         pf_ceiling: pfCeiling,
         esic_applicable: esicApplicable,
@@ -321,6 +336,7 @@ class ReportService {
   async getStatutoryReport({ month, year, office_id, search } = {}) {
     const { employees, monthlyMap, entryMap, cycle } = await this._getLedgerData(month, year, office_id, search);
     const { workingDays, elapsedWorkingDays } = await this._getDynamicDays(month, year);
+    const ptSlabs = await getPTSlabs();
 
     const rows = employees.map(emp => {
       const monthly = monthlyMap.get(emp.id);
@@ -338,6 +354,13 @@ class ReportService {
 
       const calc = this._calculateRow({
         fixed_gross: fixedGross,
+        basic_salary: activeStructure?.basic_salary || emp.basic_salary,
+        hra: activeStructure?.hra,
+        hra_pct: activeStructure?.hra_pct,
+        is_metro: activeStructure?.is_metro ?? emp.office?.is_metro ?? false,
+        hra_applicable: activeStructure ? activeStructure.hra_applicable : (emp.hra_applicable !== false),
+        state: activeStructure?.state || emp.office?.state || emp.office?.city || 'MP',
+        gender: emp.gender || 'All',
         pf_applicable: pfApplicable,
         pf_ceiling: pfCeiling,
         esic_applicable: esicApplicable,
@@ -348,7 +371,7 @@ class ReportService {
         incentive: entry ? entry.incentive : 0,
         loan_deduction: entry ? entry.loan_deduction : 0,
         other_deduction: entry ? entry.other_deduction : 0,
-      }, workingDays, elapsedWorkingDays);
+      }, workingDays, elapsedWorkingDays, ptSlabs);
 
       return {
         id: emp.id,
@@ -399,6 +422,7 @@ class ReportService {
   async getBranchReport({ month, year } = {}) {
     const { employees, monthlyMap, entryMap } = await this._getLedgerData(month, year, null, null);
     const { workingDays, elapsedWorkingDays } = await this._getDynamicDays(month, year);
+    const ptSlabs = await getPTSlabs();
 
     // Group by location
     const branchMap = new Map();
@@ -435,6 +459,13 @@ class ReportService {
 
       const calc = this._calculateRow({
         fixed_gross: fixedGross,
+        basic_salary: activeStructure?.basic_salary || emp.basic_salary,
+        hra: activeStructure?.hra,
+        hra_pct: activeStructure?.hra_pct,
+        is_metro: activeStructure?.is_metro ?? emp.office?.is_metro ?? false,
+        hra_applicable: activeStructure ? activeStructure.hra_applicable : (emp.hra_applicable !== false),
+        state: activeStructure?.state || emp.office?.state || emp.office?.city || 'MP',
+        gender: emp.gender || 'All',
         pf_applicable: pfApplicable,
         pf_ceiling: pfCeiling,
         esic_applicable: esicApplicable,
@@ -445,7 +476,7 @@ class ReportService {
         incentive: entry ? entry.incentive : 0,
         loan_deduction: entry ? entry.loan_deduction : 0,
         other_deduction: entry ? entry.other_deduction : 0,
-      }, workingDays, elapsedWorkingDays);
+      }, workingDays, elapsedWorkingDays, ptSlabs);
 
       branch.headcount++;
       branch.totalFixedGross += Number(emp.fixed_gross) || 0;

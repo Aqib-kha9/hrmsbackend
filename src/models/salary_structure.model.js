@@ -21,6 +21,16 @@ const SalaryStructure = sequelize.define('SalaryStructure', {
     defaultValue: 'CTC',
     comment: 'CTC, Gross, or Net Take Home basis for calculation',
   },
+  structure_mode: {
+    type: DataTypes.ENUM('standard', 'manual'),
+    defaultValue: 'standard',
+    comment: 'Standard auto CTC engine or Manual component override with statutory validation',
+  },
+  is_metro: {
+    type: DataTypes.BOOLEAN,
+    defaultValue: false,
+    comment: 'Metro city (HRA 50%) vs Non-Metro city (HRA 40%)',
+  },
   state: {
     type: DataTypes.STRING(100),
     allowNull: true,
@@ -252,6 +262,11 @@ const SalaryStructure = sequelize.define('SalaryStructure', {
   updated_by: {
     type: DataTypes.INTEGER,
     allowNull: true,
+  },
+  change_reason: {
+    type: DataTypes.TEXT,
+    allowNull: true,
+    comment: 'Management-approved reason for salary structure or component change',
   },
 }, {
   tableName: 'salary_structures',
