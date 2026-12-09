@@ -114,6 +114,20 @@ class PayrollLedgerController {
   async downloadEntryPayslip(req, res, next) {
     try {
       const { entryId } = req.params;
+      const { PayrollEntry } = require('../models');
+      const { isSuperAdmin } = require('../middleware/rbac.middleware');
+      const entry = await PayrollEntry.findByPk(entryId, { attributes: ['id', 'employee_id'] });
+      if (!entry) {
+        return res.status(404).json({ success: false, message: 'Payroll entry not found' });
+      }
+      const userPerms = req.employee?.permissions || [];
+      const canReadAll = isSuperAdmin(req.employee) ||
+        userPerms.includes('*') ||
+        userPerms.includes('payroll:*') ||
+        userPerms.includes('payroll:read');
+      if (!canReadAll && Number(entry.employee_id) !== Number(req.employee?.id)) {
+        return res.status(403).json({ success: false, message: 'Access denied. You can only download your own payslip.' });
+      }
       const pdfBuffer = await payrollLedgerService.generateEntryPayslipPDF(entryId);
       res.setHeader('Content-Type', 'application/pdf');
       res.setHeader('Content-Disposition', `attachment; filename="Salary_Slip_Entry_${entryId}.pdf"`);

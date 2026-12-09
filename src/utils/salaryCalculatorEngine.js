@@ -160,15 +160,19 @@ function validateSalaryCompliance({
   state = 'MP',
   ptApplicable = true,
   ptMonthly = 0,
+  basicPct = 0.50,
+  hraMetroPct = 0.50,
+  hraNonMetroPct = 0.40,
 }) {
   const issues = [];
   const warnings = [];
 
-  // 1. Wage Code 50% Rule: Basic must be >= 50% of CTC (or Gross when CTC unavailable)
+  // 1. Wage Code Basic Floor Rule (driven by active global basicPct, default 50%)
+  const activeBasicPct = Number(basicPct) > 0 ? Number(basicPct) : 0.50;
   const referenceBase = ctcMonthly > 0 ? ctcMonthly : grossMonthly;
-  const fiftyPctFloor = round2(referenceBase * 0.50);
-  if (referenceBase > 0 && basicMonthly + 1 < fiftyPctFloor) {
-    issues.push(`Basic Salary (₹${round2(basicMonthly)}) is below 50% of Total CTC (₹${fiftyPctFloor}) under Wage Code rules.`);
+  const minBasicFloor = round2(referenceBase * activeBasicPct);
+  if (referenceBase > 0 && basicMonthly + 1 < minBasicFloor) {
+    issues.push(`Basic Salary (₹${round2(basicMonthly)}) is below ${Math.round(activeBasicPct * 100)}% of Total CTC (₹${minBasicFloor}) under Wage Code rules.`);
   }
 
   // 2. Minimum Wage Floor Rule
@@ -181,11 +185,11 @@ function validateSalaryCompliance({
     issues.push(`CTC / Gross is insufficient to cover Basic + HRA + statutory benefits (Special Allowance is negative: ₹${round2(specialMonthly)}).`);
   }
 
-  // 4. HRA Metro (50%) vs Non-Metro (40%) Advisory
-  const expectedHraPct = hraApplicable ? (isMetro ? 0.50 : 0.40) : 0;
+  // 4. HRA Metro vs Non-Metro Advisory (driven by active rule rates)
+  const expectedHraPct = hraApplicable ? (isMetro ? Number(hraMetroPct ?? 0.50) : Number(hraNonMetroPct ?? 0.40)) : 0;
   const expectedHra = round2(basicMonthly * expectedHraPct);
   if (hraApplicable && Math.abs(hraMonthly - expectedHra) > 5) {
-    warnings.push(`HRA (₹${round2(hraMonthly)}) differs from standard ${isMetro ? 'Metro 50%' : 'Non-Metro 40%'} of Basic (₹${expectedHra}).`);
+    warnings.push(`HRA (₹${round2(hraMonthly)}) differs from standard ${isMetro ? `Metro ${Math.round(expectedHraPct * 100)}%` : `Non-Metro ${Math.round(expectedHraPct * 100)}%`} of Basic (₹${expectedHra}).`);
   }
 
   // 5. ESIC Eligibility Ceiling (<= ₹21,000/month)
@@ -202,7 +206,9 @@ function validateSalaryCompliance({
     compliant: issues.length === 0,
     issues,
     warnings,
-    hraRule: hraApplicable ? (isMetro ? 'Metro (50% of Basic)' : 'Non-Metro (40% of Basic)') : 'Exempt / Disabled',
+    hraRule: hraApplicable
+      ? (isMetro ? `Metro (${Math.round(Number(hraMetroPct ?? 0.50) * 100)}% of Basic)` : `Non-Metro (${Math.round(Number(hraNonMetroPct ?? 0.40) * 100)}% of Basic)`)
+      : 'Exempt / Disabled',
   };
 }
 
@@ -222,13 +228,13 @@ function computeSalaryFromCTC(ctcAnnual, params = {}) {
 
   // PF Rules
   const pfApplicable = params.pfApplicable === true || params.pfApplicable === 'Yes';
-  const pfWageLimit = params.pfWageLimit !== undefined ? Number(params.pfWageLimit) : 25000; // 0 = no limit
+  const pfWageLimit = params.pfWageLimit !== undefined ? Number(params.pfWageLimit) : 15000; // 0 = no limit
   const employerPfPct = params.employerPfPct !== undefined ? Number(params.employerPfPct) : 0.13; // 13% default
   const employeePfPct = params.employeePfPct !== undefined ? Number(params.employeePfPct) : 0.12; // 12% default
 
   // ESIC Rules
   const esicApplicable = params.esicApplicable === true || params.esicApplicable === 'Yes';
-  const esicCalcBase = (params.esicCalcBase || 'Basic').toLowerCase() === 'gross' ? 'Gross' : 'Basic';
+  const esicCalcBase = (params.esicCalcBase || 'Gross').toLowerCase() === 'gross' ? 'Gross' : 'Basic';
   const esicWageLimit = params.esicWageLimit !== undefined ? Number(params.esicWageLimit) : 21000;
   const employerEsicPct = params.employerEsicPct !== undefined ? Number(params.employerEsicPct) : 0.0325;
   const employeeEsicPct = params.employeeEsicPct !== undefined ? Number(params.employeeEsicPct) : 0.0075;
@@ -240,6 +246,7 @@ function computeSalaryFromCTC(ctcAnnual, params = {}) {
   // Bonus Rules (Payment of Bonus Act)
   const bonusApplicable = params.bonusApplicable === true || params.bonusApplicable === 'Yes';
   const bonusPct = params.bonusPct !== undefined ? Number(params.bonusPct) : 0.0833;
+  const bonusWageLimit = params.bonusWageLimit !== undefined ? Number(params.bonusWageLimit) : 21000;
 
   // Step 1: Basic Salary (New Wage Code 50% of CTC vs Minimum Wage floor)
   const basicByCTC = ctc * basicPct;
@@ -263,7 +270,7 @@ function computeSalaryFromCTC(ctcAnnual, params = {}) {
   let statutoryBonus = 0;
   let exgratiaBonus = 0;
   if (bonusApplicable) {
-    if (basicMonthly <= 21000) {
+    if (basicMonthly <= bonusWageLimit) {
       statutoryBonus = round2(Math.max(7000, monthlyMinWage) * 12 * bonusPct);
     } else {
       exgratiaBonus = round2(basicAnnual * bonusPct);
@@ -351,6 +358,9 @@ function computeSalaryFromCTC(ctcAnnual, params = {}) {
     state: params.state || 'MP',
     ptApplicable,
     ptMonthly: round2(ptMonthly),
+    basicPct,
+    hraMetroPct: params.hraMetroPct !== undefined ? Number(params.hraMetroPct) : (isMetro ? hraPct : 0.50),
+    hraNonMetroPct: params.hraNonMetroPct !== undefined ? Number(params.hraNonMetroPct) : (!isMetro && hraApplicable ? hraPct : 0.40),
   });
 
   return {

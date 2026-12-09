@@ -66,9 +66,12 @@ function calcStatutory(proratedGross, basic, basicForPf, pfApplicable, esicAppli
   pfContributionMode = 'shared',
   esicContributionMode = 'shared',
   pfEmployeeRate = 0.12,
-  pfEmployerRate = 0.12,
+  pfEmployerRate = 0.13,
   esicEmployeeRate = 0.0075,
   esicEmployerRate = 0.0325,
+  esicCalcBase = 'Gross',
+  esicWageLimit = 21000,
+  fixedGross = proratedGross,
 } = {}) {
   // ── PF: respect contribution mode ──
   let pfEmployee = 0;
@@ -95,14 +98,21 @@ function calcStatutory(proratedGross, basic, basicForPf, pfApplicable, esicAppli
     }
   }
 
-  // ── ESIC: respect contribution mode ──
+  // ── ESIC: respect contribution mode, calc base, & ceiling ──
   let esiEmployee = 0;
   let esiEmployer = 0;
-  if (esicApplicable) {
+  const esicBaseAmount = String(esicCalcBase || 'Gross').toLowerCase() === 'basic' ? basic : proratedGross;
+  if (esicApplicable && (esicWageLimit <= 0 || fixedGross <= esicWageLimit)) {
     switch (esicContributionMode) {
       case 'shared':
-        esiEmployee = Math.ceil(proratedGross * esicEmployeeRate);
-        esiEmployer = Math.ceil(proratedGross * esicEmployerRate);
+        esiEmployee = Math.ceil(esicBaseAmount * esicEmployeeRate);
+        esiEmployer = Math.ceil(esicBaseAmount * esicEmployerRate);
+        break;
+      case 'employee_only':
+        esiEmployee = Math.ceil(esicBaseAmount * esicEmployeeRate);
+        break;
+      case 'employer_only':
+        esiEmployer = Math.ceil(esicBaseAmount * esicEmployerRate);
         break;
       case 'none':
       default:
@@ -373,6 +383,9 @@ class PayrollService {
           pfEmployerRate,
           esicEmployeeRate,
           esicEmployerRate,
+          esicCalcBase: str?.esic_calc_base || activeRule.esic_calc_base_default || 'Gross',
+          esicWageLimit: Number(str?.esic_wage_limit || activeRule.esic_wage_ceiling || 21000),
+          fixedGross,
         });
 
       // ── PT (State + Gender DB slab lookup) ──

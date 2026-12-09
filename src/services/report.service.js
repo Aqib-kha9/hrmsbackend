@@ -83,12 +83,14 @@ class ReportService {
     }
 
     // ESI
+    const esicCalcBase = String(row.esic_calc_base || activeRule?.esic_calc_base_default || 'Gross').toLowerCase() === 'basic' ? 'Basic' : 'Gross';
+    const esicBaseAmount = esicCalcBase === 'Basic' ? basic : totalEarnings;
     let esi = 0;
     let esiEmployer = 0;
     if (row.esic_applicable && fixedGross <= esicCapAmt) {
       const esicMode = String(row.esic_contribution_mode || 'shared').toLowerCase();
-      if (esicMode === 'shared' || esicMode === 'employee_only') esi = Math.ceil(totalEarnings * esicEeRate);
-      if (esicMode === 'shared' || esicMode === 'employer_only') esiEmployer = Math.ceil(totalEarnings * esicErRate);
+      if (esicMode === 'shared' || esicMode === 'employee_only') esi = Math.ceil(esicBaseAmount * esicEeRate);
+      if (esicMode === 'shared' || esicMode === 'employer_only') esiEmployer = Math.ceil(esicBaseAmount * esicErRate);
     }
 
     // PT (State + Gender aware)

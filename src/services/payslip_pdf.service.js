@@ -167,12 +167,12 @@ class PayslipPdfService {
         // Items
         const fixedGross = Number(payslipData.fixed_gross) || 0;
         // 50% Basic Salary (Req 2.4)
-        const fixedBasic = payslipData.fixed_basic || (hasStandard ? Math.round(fixedGross * 0.50) : null);
-        const fixedHra = payslipData.fixed_hra !== undefined ? payslipData.fixed_hra : (hasStandard ? Math.round(fixedBasic * 0.40) : null);
+        const fixedBasic = payslipData.fixed_basic || (hasStandard ? Math.round(fixedGross * Number(payslipData.basic_pct || 0.50)) : null);
+        const fixedHra = payslipData.fixed_hra !== undefined ? payslipData.fixed_hra : (hasStandard ? Math.round(fixedBasic * Number(payslipData.hra_pct ?? (payslipData.is_metro ? 0.50 : 0.40))) : null);
         const fixedOther = payslipData.fixed_other;
 
         const earnings = [
-          { name: 'Basic Salary (50%)', standard: fixedBasic, amount: payslipData.basic_salary || 0 },
+          { name: 'Basic Salary', standard: fixedBasic, amount: payslipData.basic_salary || 0 },
         ];
         if (payslipData.hra > 0 || fixedHra > 0) {
           earnings.push({ name: 'House Rent Allowance (HRA)', standard: fixedHra, amount: payslipData.hra || 0 });

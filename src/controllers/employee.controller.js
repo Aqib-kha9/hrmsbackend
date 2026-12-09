@@ -468,13 +468,17 @@ class EmployeeController {
         const pfApp = struct.pf_applicable !== undefined ? Boolean(struct.pf_applicable) : (emp.pf_applicable !== false);
         const esicApp = struct.esic_applicable !== undefined ? Boolean(struct.esic_applicable) : Boolean(emp.esic_applicable);
         const pfCap = struct.pf_ceiling ?? emp.pf_ceiling ?? activeRule.pf_enforce_ceiling_default;
-        const pfBase = pfCap ? Math.min(basic, activeRule.pf_wage_ceiling) : basic;
+        const pfCapLimit = Number(struct.pf_wage_limit || activeRule.pf_wage_ceiling || 15000);
+        const pfBase = pfCap ? Math.min(basic, pfCapLimit) : basic;
         const erPf = pfApp ? Math.round(pfBase * Number(struct.pf_employer_rate ?? activeRule.pf_employer_rate)) : 0;
         const eePf = pfApp ? Math.round(pfBase * Number(struct.pf_employee_rate ?? activeRule.pf_employee_rate)) : 0;
-        const erEsic = esicApp && gross <= activeRule.esic_wage_ceiling ? Math.ceil(gross * Number(struct.esic_employer_rate ?? activeRule.esic_employer_rate)) : 0;
-        const eeEsic = esicApp && gross <= activeRule.esic_wage_ceiling ? Math.ceil(gross * Number(struct.esic_employee_rate ?? activeRule.esic_employee_rate)) : 0;
-        const gratuity = Math.round(basic * activeRule.gratuity_rate);
-        const bonus = struct.bonus_applicable ? Math.round((Number(struct.statutory_bonus || struct.exgratia_bonus) || (basic * 12 * activeRule.bonus_rate)) / 12) : 0;
+        const esicCapLimit = Number(struct.esic_wage_limit || activeRule.esic_wage_ceiling || 21000);
+        const esicBaseAmt = String(struct.esic_calc_base || activeRule.esic_calc_base_default || 'Gross').toLowerCase() === 'basic' ? basic : gross;
+        const erEsic = esicApp && gross <= esicCapLimit ? Math.ceil(esicBaseAmt * Number(struct.esic_employer_rate ?? activeRule.esic_employer_rate)) : 0;
+        const eeEsic = esicApp && gross <= esicCapLimit ? Math.ceil(esicBaseAmt * Number(struct.esic_employee_rate ?? activeRule.esic_employee_rate)) : 0;
+        const gratApp = struct.gratuity_applicable !== undefined ? Boolean(struct.gratuity_applicable) : (activeRule.gratuity_enabled_default !== false);
+        const gratuity = gratApp ? Math.round(basic * Number(struct.gratuity_pct ?? activeRule.gratuity_rate)) : 0;
+        const bonus = struct.bonus_applicable ? Math.round((Number(struct.statutory_bonus || struct.exgratia_bonus) || (basic * 12 * Number(struct.bonus_pct ?? activeRule.bonus_rate))) / 12) : 0;
         const pt = struct.pt_applicable === false ? 0 : (Number(struct.pt_amount) || 0);
         const netTakeHome = Number(struct.net_take_home) || Math.max(0, gross - eePf - eeEsic - pt);
 
@@ -487,16 +491,16 @@ class EmployeeController {
           'Location': emp.office?.name || emp.location || '',
           'Annual CTC (₹)': ctc,
           'Monthly Fixed Gross (₹)': gross,
-          'Basic Salary (50%)': basic,
-          'HRA (40% of Basic)': hra,
+          'Basic Salary': basic,
+          'House Rent Allowance (HRA)': hra,
           'Special Allowance': special,
-          'Employer PF (13%)': erPf,
-          'Employer ESIC (3.25%)': erEsic,
-          'Gratuity (4.81%)': gratuity,
-          'Statutory Bonus (8.33%)': bonus,
+          'Employer PF': erPf,
+          'Employer ESIC': erEsic,
+          'Gratuity': gratuity,
+          'Statutory Bonus': bonus,
           'Total Employer Statutory': erPf + erEsic + gratuity + bonus,
-          'Employee PF (12%)': eePf,
-          'Employee ESIC (0.75%)': eeEsic,
+          'Employee PF': eePf,
+          'Employee ESIC': eeEsic,
           'Professional Tax (PT)': pt,
           'Total Employee Deductions': eePf + eeEsic + pt,
           'Net Monthly Take Home': netTakeHome,

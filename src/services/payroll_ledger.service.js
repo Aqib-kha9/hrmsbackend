@@ -147,22 +147,24 @@ class PayrollLedgerService {
       }
     }
 
-    // ── ESIC: respect contribution mode ──
+    // ── ESIC: respect contribution mode, calc base, & statutory ceiling ──
+    const esicCalcBase = String(row.esic_calc_base || activeRule?.esic_calc_base_default || 'Gross').toLowerCase() === 'basic' ? 'Basic' : 'Gross';
+    const esicBaseAmount = esicCalcBase === 'Basic' ? basic : totalEarnings;
     let esi = 0;
     let esiEmployer = 0;
     if (row.esic_applicable && fixedGross <= esicWageCap) {
       switch (esicContributionMode) {
         case 'shared':
-          esi = Math.ceil(totalEarnings * esicEmployeeRate);
-          esiEmployer = Math.ceil(totalEarnings * esicEmployerRate);
+          esi = Math.ceil(esicBaseAmount * esicEmployeeRate);
+          esiEmployer = Math.ceil(esicBaseAmount * esicEmployerRate);
           break;
         case 'employee_only':
-          esi = Math.ceil(totalEarnings * esicEmployeeRate);
+          esi = Math.ceil(esicBaseAmount * esicEmployeeRate);
           esiEmployer = 0;
           break;
         case 'employer_only':
           esi = 0;
-          esiEmployer = Math.ceil(totalEarnings * esicEmployerRate);
+          esiEmployer = Math.ceil(esicBaseAmount * esicEmployerRate);
           break;
         case 'none':
         default:
@@ -1754,6 +1756,7 @@ class PayrollLedgerService {
       pf_employee_rate: structure?.pf_employee_rate ?? activeRule?.pf_employee_rate ?? 0.12,
       pf_employer_rate: structure?.pf_employer_rate ?? activeRule?.pf_employer_rate ?? 0.13,
       esic_applicable: structure?.esic_applicable ?? emp.esic_applicable,
+      esic_calc_base: structure?.esic_calc_base,
       esic_wage_limit: structure?.esic_wage_limit,
       esic_contribution_mode: structure?.esic_contribution_mode || emp.esic_contribution_mode,
       esic_employee_rate: structure?.esic_employee_rate ?? activeRule?.esic_employee_rate ?? 0.0075,
@@ -2042,6 +2045,7 @@ class PayrollLedgerService {
             pf_employee_rate: activeStructure?.pf_employee_rate,
             pf_employer_rate: activeStructure?.pf_employer_rate,
             esic_applicable: activeStructure ? activeStructure.esic_applicable : emp.esic_applicable,
+            esic_calc_base: activeStructure?.esic_calc_base,
             esic_wage_limit: activeStructure?.esic_wage_limit,
             esic_contribution_mode: activeStructure?.esic_contribution_mode || emp.esic_contribution_mode,
             esic_employee_rate: activeStructure?.esic_employee_rate,
@@ -2259,6 +2263,7 @@ class PayrollLedgerService {
           pf_employee_rate: activeStructure?.pf_employee_rate,
           pf_employer_rate: activeStructure?.pf_employer_rate,
           esic_applicable: activeStructure ? activeStructure.esic_applicable : emp.esic_applicable,
+          esic_calc_base: activeStructure?.esic_calc_base,
           esic_wage_limit: activeStructure?.esic_wage_limit,
           esic_contribution_mode: activeStructure?.esic_contribution_mode || emp.esic_contribution_mode,
           esic_employee_rate: activeStructure?.esic_employee_rate,

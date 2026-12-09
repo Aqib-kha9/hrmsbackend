@@ -957,7 +957,9 @@ class EmployeeService {
    * Re-onboards a resigned employee cleanly while preserving historical records.
    */
   async rehireEmployee(employeeId, rehireData, approvedBy) {
-    const employee = await Employee.findByPk(employeeId);
+    const employee = await Employee.findByPk(employeeId, {
+      include: [{ model: Office, as: 'office' }],
+    });
     if (!employee) throw new AppError('Employee not found', 404);
 
     if (employee.status !== 'resigned' && employee.status !== 'inactive') {
@@ -965,9 +967,38 @@ class EmployeeService {
     }
 
     const newGross = Number(rehireData.fixed_gross) || Number(employee.fixed_gross) || 0;
-    // 50% Basic Salary (Req 2.4)
-    const newBasic = Math.round(newGross * 0.50);
     const newDoj = rehireData.date_of_joining || new Date().toISOString().split('T')[0];
+    const targetOfficeId = rehireData.office_id || employee.office_id;
+    const targetOffice = targetOfficeId ? await Office.findByPk(targetOfficeId) : employee.office;
+    const empState = rehireData.state || targetOffice?.state || targetOffice?.city || employee.location || 'MP';
+    const isMetro = rehireData.is_metro !== undefined
+      ? Boolean(rehireData.is_metro)
+      : Boolean(targetOffice?.is_metro ?? isMetroLocation(targetOffice?.city || targetOffice?.name || empState));
+
+    const payrollRuleService = require('./payroll_rule.service');
+    const activeRule = await payrollRuleService.getActiveRuleConfig();
+    const calc = newGross > 0
+      ? await payrollRuleService.calculateWithGlobalRules(
+          {
+            basis: 'Gross',
+            amount: newGross,
+            isMonthly: true,
+            state: empState,
+            wagesCategory: rehireData.wages_category || 'Skilled',
+            isMetro,
+            hraApplicable: rehireData.hra_applicable !== undefined ? Boolean(rehireData.hra_applicable) : (employee.hra_applicable !== false),
+            pfApplicable: rehireData.pf_applicable !== undefined ? Boolean(rehireData.pf_applicable) : Boolean(employee.pf_applicable ?? activeRule.pf_enabled_default),
+            esicApplicable: rehireData.esic_applicable !== undefined ? Boolean(rehireData.esic_applicable) : Boolean(employee.esic_applicable ?? activeRule.esic_enabled_default),
+            gender: employee.gender || 'All',
+            applyBrackets: true,
+          },
+          activeRule
+        )
+      : null;
+
+    const newBasic = calc ? calc.monthly.basic : Math.round(newGross * Number(activeRule.basic_pct || 0.50));
+    const prevGross = Number(employee.fixed_gross || 0);
+    const prevBasic = Number(employee.basic_salary || 0);
 
     const t = await sequelize.transaction();
     try {
@@ -975,33 +1006,78 @@ class EmployeeService {
         status: 'active',
         designation: rehireData.designation || employee.designation,
         department: rehireData.department || employee.department,
-        office_id: rehireData.office_id || employee.office_id,
+        office_id: targetOfficeId,
         company_id: rehireData.company_id || employee.company_id,
         date_of_joining: newDoj,
-        fixed_gross: newGross,
+        fixed_gross: calc ? calc.monthly.gross : newGross,
         basic_salary: newBasic,
+        annual_ctc: calc ? calc.annual.ctc : newGross * 12,
+        pf_applicable: calc ? calc.meta.pfApplicable : employee.pf_applicable,
+        pf_ceiling: calc ? activeRule.pf_enforce_ceiling_default : employee.pf_ceiling,
+        esic_applicable: calc ? calc.meta.esicApplicable : employee.esic_applicable,
       }, { transaction: t });
 
-      if (newGross > 0) {
-        const hra = Math.round(newBasic * 0.40);
+      if (calc && newGross > 0) {
+        await SalaryStructure.update(
+          { effective_to: newDoj, updated_by: approvedBy },
+          { where: { employee_id: employee.id, effective_to: null }, transaction: t }
+        );
+
         await SalaryStructure.create({
           employee_id: employee.id,
-          fixed_gross: newGross,
-          basic_salary: newBasic,
-          hra,
-          other_allowance: Math.max(0, newGross - newBasic - hra),
-          annual_ctc: newGross * 12,
+          structure_mode: 'standard',
+          sync_with_global_rules: true,
+          rule_config_version: activeRule.version,
+          calculation_basis: 'Gross',
+          state: empState,
+          wages_category: rehireData.wages_category || 'Skilled',
+          minimum_wage: calc.meta.minimumWageMonthly,
+          is_metro: isMetro,
+          basic_pct: activeRule.basic_pct,
+          hra_pct: calc.meta.hraPct,
+          fixed_gross: calc.monthly.gross,
+          basic_salary: calc.monthly.basic,
+          hra: calc.monthly.hra,
+          special_allowance: calc.monthly.specialAllowance,
+          other_allowance: calc.monthly.otherFixed,
+          annual_ctc: calc.annual.ctc,
+          hra_applicable: calc.meta.hraApplicable,
+          pf_applicable: calc.meta.pfApplicable,
+          pf_ceiling: activeRule.pf_enforce_ceiling_default,
+          pf_wage_limit: calc.meta.pfWageLimit,
+          pf_contribution_mode: employee.pf_contribution_mode || 'shared',
+          pf_employee_rate: activeRule.pf_employee_rate,
+          pf_employer_rate: activeRule.pf_employer_rate,
+          esic_applicable: calc.meta.esicApplicable,
+          esic_calc_base: activeRule.esic_calc_base_default,
+          esic_wage_limit: activeRule.esic_wage_ceiling,
+          esic_contribution_mode: employee.esic_contribution_mode || 'shared',
+          esic_employee_rate: activeRule.esic_employee_rate,
+          esic_employer_rate: activeRule.esic_employer_rate,
+          gratuity_applicable: calc.meta.gratuityApplicable,
+          gratuity_pct: activeRule.gratuity_rate,
+          gratuity_amount: calc.annual.gratuity,
+          bonus_applicable: calc.meta.bonusApplicable,
+          bonus_pct: activeRule.bonus_rate,
+          statutory_bonus: calc.annual.statutoryBonus,
+          exgratia_bonus: calc.annual.exgratiaBonus,
+          pt_applicable: calc.meta.ptApplicable,
+          pt_amount: calc.monthly.pt,
+          net_take_home: calc.monthly.netTakeHome,
+          effective_work_days: activeRule.default_work_days,
           effective_from: newDoj,
+          effective_to: null,
+          change_reason: `Re-hired on ${newDoj}`,
           created_by: approvedBy,
           updated_by: approvedBy,
         }, { transaction: t });
 
         await SalaryRevision.create({
           employee_id: employee.id,
-          previous_gross: employee.fixed_gross,
-          new_gross: newGross,
-          previous_basic: employee.basic_salary,
-          new_basic: newBasic,
+          previous_gross: prevGross,
+          new_gross: calc.monthly.gross,
+          previous_basic: prevBasic,
+          new_basic: calc.monthly.basic,
           revision_type: SALARY_REVISION_TYPES.INITIAL || 'initial',
           effective_date: newDoj,
           remarks: `Re-hired on ${newDoj}`,

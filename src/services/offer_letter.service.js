@@ -55,6 +55,7 @@ class OfferLetterService {
     esicEmployerRate = 0.0325,
     pfWageLimit = 15000,
     esicWageLimit = 21000,
+    esicCalcBase = 'Gross',
   } = {}) {
     // ── PF employer contribution (Phase 8: respect modes) ──
     let pfEmployer = 0;
@@ -73,9 +74,12 @@ class OfferLetterService {
       }
     }
 
-    // ── ESIC employer contribution (Phase 8: respect modes & statutory ceiling) ──
-    const esiEmployer = esicApplicable && esicContributionMode === 'shared' && gross <= esicWageLimit
-      ? Math.ceil(gross * esicEmployerRate)
+    // ── ESIC employer contribution (respect modes, calc base, & statutory ceiling) ──
+    const esicBaseAmount = String(esicCalcBase || 'Gross').toLowerCase() === 'basic' ? basic : gross;
+    const esiEmployer = esicApplicable &&
+      (esicContributionMode === 'shared' || esicContributionMode === 'employer_only') &&
+      (esicWageLimit <= 0 || gross <= esicWageLimit)
+      ? Math.ceil(esicBaseAmount * esicEmployerRate)
       : 0;
 
     const ctc = gross + pfEmployer + esiEmployer;
@@ -130,6 +134,7 @@ class OfferLetterService {
         esicEmployerRate: Number(salaryStructure.esic_employer_rate ?? activeRule.esic_employer_rate ?? 0.0325),
         pfWageLimit: Number(salaryStructure.pf_wage_limit || activeRule.pf_wage_ceiling || 15000),
         esicWageLimit: Number(salaryStructure.esic_wage_limit || activeRule.esic_wage_ceiling || 21000),
+        esicCalcBase: salaryStructure.esic_calc_base || activeRule.esic_calc_base_default || 'Gross',
       },
     );
 

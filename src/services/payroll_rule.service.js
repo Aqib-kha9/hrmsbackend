@@ -310,6 +310,9 @@ class PayrollRuleService {
       gratuityPct: inputParams.gratuityPct !== undefined ? Number(inputParams.gratuityPct) : rule.gratuity_rate,
       bonusApplicable,
       bonusPct: inputParams.bonusPct !== undefined ? Number(inputParams.bonusPct) : rule.bonus_rate,
+      bonusWageLimit: rule.bonus_wage_ceiling,
+      hraMetroPct: rule.hra_metro_pct,
+      hraNonMetroPct: rule.hra_non_metro_pct,
       ptApplicable,
       customPtSlabs: ptSlabs,
     });
@@ -380,6 +383,9 @@ class PayrollRuleService {
         ? (Number(s.annual_ctc || 0) > 0 ? Number(s.annual_ctc) : Number(s.fixed_gross || 0) * 12)
         : (basis === 'Net Take Home' ? Number(s.net_take_home || s.fixed_gross || 0) * 12 : Number(s.fixed_gross || 0) * 12);
 
+      const fixedAllowancesAnnual =
+        (Number(s.conveyance || 0) + Number(s.medical_allowance || 0) + Number(s.performance_allowance || 0)) * 12;
+
       const newCalc = await this.calculateWithGlobalRules(
         {
           basis,
@@ -389,6 +395,7 @@ class PayrollRuleService {
           wagesCategory: s.wages_category || 'Skilled',
           isMetro,
           hraApplicable: s.hra_applicable !== false,
+          otherFixedAllowances: fixedAllowancesAnnual,
           pfApplicable: Boolean(s.pf_applicable),
           esicApplicable: Boolean(s.esic_applicable),
           bonusApplicable: Boolean(s.bonus_applicable),
@@ -484,7 +491,8 @@ class PayrollRuleService {
       return await this.approveAndApplyRuleProposal(
         proposal.id,
         requesterEmployee,
-        'Auto-applied by Management with mandatory Reason for Change'
+        'Auto-applied by Management with mandatory Reason for Change',
+        true
       );
     }
 
@@ -500,13 +508,19 @@ class PayrollRuleService {
    * Approve a pending Global Rule Config proposal and atomically recalculate all rule-linked active SalaryStructures.
    * Custom/manual exceptions & historical disbursed payslips remain untouched.
    */
-  async approveAndApplyRuleProposal(proposalId, approverEmployee = {}, remarks = '') {
+  async approveAndApplyRuleProposal(proposalId, approverEmployee = {}, remarks = '', bypassSelfCheck = false) {
     const t = await sequelize.transaction();
     try {
       const proposal = await PayrollRuleConfig.findByPk(proposalId, { transaction: t });
       if (!proposal) throw new AppError('Global payroll rule proposal not found', 404);
       if (proposal.status !== 'pending_approval') {
         throw new AppError(`Proposal is already ${proposal.status}`, 400);
+      }
+      const roleStr = String(approverEmployee?.role || '').toLowerCase();
+      const detailRoleStr = String(approverEmployee?.roleDetails?.name || '').toUpperCase();
+      const isSuperAdmin = roleStr === 'super_admin' || detailRoleStr === 'SUPER_ADMIN' || Boolean(approverEmployee?.is_superuser);
+      if (!bypassSelfCheck && proposal.created_by && approverEmployee?.id && Number(proposal.created_by) === Number(approverEmployee.id) && !isSuperAdmin) {
+        throw new AppError('Maker-Checker Policy: Another Management approver or Super Admin must approve this pending global rule proposal.', 403);
       }
 
       // 1. Archive existing active versions
@@ -569,6 +583,9 @@ class PayrollRuleService {
           ? (Number(s.annual_ctc || 0) > 0 ? Number(s.annual_ctc) : Number(s.fixed_gross || 0) * 12)
           : (basis === 'Net Take Home' ? Number(s.net_take_home || s.fixed_gross || 0) * 12 : Number(s.fixed_gross || 0) * 12);
 
+        const fixedAllowancesAnnual =
+          (Number(s.conveyance || 0) + Number(s.medical_allowance || 0) + Number(s.performance_allowance || 0)) * 12;
+
         const calc = await this.calculateWithGlobalRules(
           {
             basis,
@@ -578,6 +595,7 @@ class PayrollRuleService {
             wagesCategory: s.wages_category || 'Skilled',
             isMetro,
             hraApplicable: s.hra_applicable !== false,
+            otherFixedAllowances: fixedAllowancesAnnual,
             pfApplicable: Boolean(s.pf_applicable),
             esicApplicable: Boolean(s.esic_applicable),
             bonusApplicable: Boolean(s.bonus_applicable),

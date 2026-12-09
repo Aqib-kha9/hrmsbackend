@@ -147,6 +147,8 @@ class LetterTemplateService {
         }
       }
 
+      const payrollRuleService = require('./payroll_rule.service');
+      const activeRule = await payrollRuleService.getActiveRuleConfig();
       // Mock employee object from candidate data
       employee = {
         id: 'candidate',
@@ -159,15 +161,15 @@ class LetterTemplateService {
         date_of_joining: candidateData.date_of_joining || new Date(),
         fixed_gross: candidateData.fixed_gross || 0,
         basic_salary: candidateData.basic_salary || 0,
-        pf_applicable: candidateData.pf_applicable ?? true,
-        pf_ceiling: candidateData.pf_ceiling ?? true,
+        pf_applicable: candidateData.pf_applicable ?? activeRule.pf_enabled_default ?? true,
+        pf_ceiling: candidateData.pf_ceiling ?? activeRule.pf_enforce_ceiling_default ?? true,
         pf_contribution_mode: candidateData.pf_contribution_mode || 'shared',
-        pf_employer_rate: Number(candidateData.pf_employer_rate ?? 0.12),
-        pf_employee_rate: Number(candidateData.pf_employee_rate ?? 0.12),
-        esic_applicable: candidateData.esic_applicable ?? true,
+        pf_employer_rate: Number(candidateData.pf_employer_rate ?? activeRule.pf_employer_rate ?? 0.13),
+        pf_employee_rate: Number(candidateData.pf_employee_rate ?? activeRule.pf_employee_rate ?? 0.12),
+        esic_applicable: candidateData.esic_applicable ?? activeRule.esic_enabled_default ?? true,
         esic_contribution_mode: candidateData.esic_contribution_mode || 'shared',
-        esic_employer_rate: Number(candidateData.esic_employer_rate ?? 0.0325),
-        esic_employee_rate: Number(candidateData.esic_employee_rate ?? 0.0075),
+        esic_employer_rate: Number(candidateData.esic_employer_rate ?? activeRule.esic_employer_rate ?? 0.0325),
+        esic_employee_rate: Number(candidateData.esic_employee_rate ?? activeRule.esic_employee_rate ?? 0.0075),
         pt_applicable: candidateData.pt_applicable !== false,
         office: { name: candidateData.office || 'Head Office', address: '', city: '', state: '' },
         company: companyDetails
@@ -233,17 +235,27 @@ class LetterTemplateService {
 
     if (activeStructure) {
       const payrollRuleService = require('./payroll_rule.service');
+      const activeRule = await payrollRuleService.getActiveRuleConfig();
       ctc_annual = Number(activeStructure.annual_ctc || activeStructure.ctc_amount || 0);
       ctc = Math.round(ctc_annual / 12);
       gross = Number(activeStructure.fixed_gross || activeStructure.gross_amount || employee.fixed_gross || 0);
       gross_annual = gross * 12;
-      basic = Number(activeStructure.basic_salary) || Math.round(gross * 0.50);
+      const basicPct = Number(activeStructure.basic_pct || activeRule.basic_pct || 0.50);
+      basic = Number(activeStructure.basic_salary) || Math.round(gross * basicPct);
       basic_annual = basic * 12;
       const isMetro = activeStructure.is_metro !== undefined ? Boolean(activeStructure.is_metro) : Boolean(employee.office?.is_metro);
-      hra = activeStructure.hra_applicable === false ? 0 : (Number(activeStructure.hra) || Math.round(basic * (isMetro ? 0.50 : 0.40)));
+      const hraPct = activeStructure.hra_pct != null
+        ? Number(activeStructure.hra_pct)
+        : (isMetro ? Number(activeRule.hra_metro_pct ?? 0.50) : Number(activeRule.hra_non_metro_pct ?? 0.40));
+      hra = activeStructure.hra_applicable === false ? 0 : (Number(activeStructure.hra) || Math.round(basic * hraPct));
       hra_annual = hra * 12;
       special = Number(activeStructure.special_allowance || 0) + Number(activeStructure.other_allowance || 0);
       special_annual = special * 12;
+
+      const pfEnforceCeiling = activeStructure.pf_ceiling ?? activeRule.pf_enforce_ceiling_default;
+      const resolvedPfCap = pfEnforceCeiling
+        ? Number(activeStructure.pf_wage_limit || activeRule.pf_wage_ceiling || 15000)
+        : Number(activeStructure.pf_wage_limit ?? 0);
 
       const liveCalc = await payrollRuleService.calculateWithGlobalRules({
         basis: activeStructure.calculation_basis || 'CTC',
@@ -251,15 +263,28 @@ class LetterTemplateService {
         isMonthly: !(activeStructure.calculation_basis === 'CTC' && ctc_annual > 0),
         state: activeStructure.state || employee.office?.state || 'MP',
         wagesCategory: activeStructure.wages_category || 'Skilled',
+        basicPct,
         isMetro,
         hraApplicable: activeStructure.hra_applicable !== false,
+        hraPct,
         pfApplicable: Boolean(activeStructure.pf_applicable),
+        pfCeiling: pfEnforceCeiling,
+        pfWageLimit: resolvedPfCap,
+        employerPfPct: Number(activeStructure.pf_employer_rate ?? activeRule.pf_employer_rate ?? 0.13),
+        employeePfPct: Number(activeStructure.pf_employee_rate ?? activeRule.pf_employee_rate ?? 0.12),
         esicApplicable: Boolean(activeStructure.esic_applicable),
+        esicCalcBase: activeStructure.esic_calc_base || activeRule.esic_calc_base_default || 'Gross',
+        esicWageLimit: Number(activeStructure.esic_wage_limit || activeRule.esic_wage_ceiling || 21000),
+        employerEsicPct: Number(activeStructure.esic_employer_rate ?? activeRule.esic_employer_rate ?? 0.0325),
+        employeeEsicPct: Number(activeStructure.esic_employee_rate ?? activeRule.esic_employee_rate ?? 0.0075),
         bonusApplicable: Boolean(activeStructure.bonus_applicable),
+        bonusPct: Number(activeStructure.bonus_pct ?? activeRule.bonus_rate ?? 0.0833),
         gratuityApplicable: activeStructure.gratuity_applicable !== false,
+        gratuityPct: Number(activeStructure.gratuity_pct ?? activeRule.gratuity_rate ?? 0.0481),
         ptApplicable: activeStructure.pt_applicable !== false,
         gender: employee.gender || 'All',
-      });
+        applyBrackets: activeStructure.sync_with_global_rules !== false && activeStructure.structure_mode !== 'manual',
+      }, activeRule);
       if (!ctc) { ctc = liveCalc.monthly.ctc; ctc_annual = liveCalc.annual.ctc; }
       pfEmployer = Number(activeStructure.employer_pf) || liveCalc.monthly.employerPf;
       pf_annual = pfEmployer * 12;

@@ -86,6 +86,8 @@ async function computeLivePayslip(employeeId, currentMonth, currentYear, monthly
   const pfApplicable = str ? str.pf_applicable : (emp.pf_applicable || false);
   const pfCeiling = str ? str.pf_ceiling : (emp.pf_ceiling ?? activeRule.pf_enforce_ceiling_default);
   const pfWageLimit = Number(str?.pf_wage_limit || activeRule.pf_wage_ceiling || 15000);
+  const esicWageLimit = Number(str?.esic_wage_limit || activeRule.esic_wage_ceiling || 21000);
+  const esicCalcBase = String(str?.esic_calc_base || activeRule.esic_calc_base_default || 'Gross').toLowerCase() === 'basic' ? 'Basic' : 'Gross';
   const esicApplicable = str ? str.esic_applicable : (emp.esic_applicable || false);
   const pfContributionMode = str?.pf_contribution_mode || emp.pf_contribution_mode || 'shared';
   const esicContributionMode = str?.esic_contribution_mode || emp.esic_contribution_mode || 'shared';
@@ -160,11 +162,24 @@ async function computeLivePayslip(employeeId, currentMonth, currentYear, monthly
     }
   }
 
-  // ESIC
+  // ESIC (respect ceiling, calc base, and contribution mode)
   let esiEmployee = 0, esiEmployer = 0;
-  if (esicApplicable && esicContributionMode === 'shared') {
-    esiEmployee = Math.ceil(totalEarnings * esicEmployeeRate);
-    esiEmployer = Math.ceil(totalEarnings * esicEmployerRate);
+  const esicBaseAmount = esicCalcBase === 'Basic' ? bd.basic : totalEarnings;
+  if (esicApplicable && fixedGross <= esicWageLimit) {
+    switch (esicContributionMode) {
+      case 'shared':
+        esiEmployee = Math.ceil(esicBaseAmount * esicEmployeeRate);
+        esiEmployer = Math.ceil(esicBaseAmount * esicEmployerRate);
+        break;
+      case 'employee_only':
+        esiEmployee = Math.ceil(esicBaseAmount * esicEmployeeRate);
+        break;
+      case 'employer_only':
+        esiEmployer = Math.ceil(esicBaseAmount * esicEmployerRate);
+        break;
+      default:
+        break;
+    }
   }
 
   const ptApplicable = str ? (str.pt_applicable !== false) : true;

@@ -183,6 +183,7 @@ class LetterController {
           return res.status(404).json({ success: false, message: 'Employee not found' });
         }
       } else if (candidateData) {
+        const activeRule = await require('../services/payroll_rule.service').getActiveRuleConfig().catch(() => null);
         employee = {
           id: 'candidate',
           name: candidateData.name || 'Candidate',
@@ -193,15 +194,15 @@ class LetterController {
           department: candidateData.department || 'TBD',
           fixed_gross: candidateData.fixed_gross || 0,
           date_of_joining: candidateData.date_of_joining || new Date(),
-          pf_applicable: candidateData.pf_applicable ?? true,
-          pf_ceiling: candidateData.pf_ceiling ?? true,
+          pf_applicable: candidateData.pf_applicable ?? activeRule?.pf_enabled_default ?? true,
+          pf_ceiling: candidateData.pf_ceiling ?? activeRule?.pf_enforce_ceiling_default ?? true,
           pf_contribution_mode: candidateData.pf_contribution_mode || 'shared',
-          pf_employer_rate: Number(candidateData.pf_employer_rate ?? 0.12),
-          pf_employee_rate: Number(candidateData.pf_employee_rate ?? 0.12),
-          esic_applicable: candidateData.esic_applicable ?? true,
+          pf_employer_rate: Number(candidateData.pf_employer_rate ?? activeRule?.pf_employer_rate ?? 0.13),
+          pf_employee_rate: Number(candidateData.pf_employee_rate ?? activeRule?.pf_employee_rate ?? 0.12),
+          esic_applicable: candidateData.esic_applicable ?? activeRule?.esic_enabled_default ?? true,
           esic_contribution_mode: candidateData.esic_contribution_mode || 'shared',
-          esic_employer_rate: Number(candidateData.esic_employer_rate ?? 0.0325),
-          esic_employee_rate: Number(candidateData.esic_employee_rate ?? 0.0075),
+          esic_employer_rate: Number(candidateData.esic_employer_rate ?? activeRule?.esic_employer_rate ?? 0.0325),
+          esic_employee_rate: Number(candidateData.esic_employee_rate ?? activeRule?.esic_employee_rate ?? 0.0075),
           office: { name: candidateData.office || 'Head Office', address: '', city: '', state: '' },
           company: { name: candidateData.company || 'BP Marketing' }
         };
@@ -344,6 +345,7 @@ class LetterController {
           return res.status(404).json({ success: false, message: 'Employee not found' });
         }
       } else if (candidateData) {
+        const activeRule = await require('../services/payroll_rule.service').getActiveRuleConfig().catch(() => null);
         employee = {
           id: 'candidate',
           name: candidateData.name || 'Candidate',
@@ -354,15 +356,15 @@ class LetterController {
           department: candidateData.department || 'TBD',
           fixed_gross: candidateData.fixed_gross || 0,
           date_of_joining: candidateData.date_of_joining || new Date(),
-          pf_applicable: candidateData.pf_applicable ?? true,
-          pf_ceiling: candidateData.pf_ceiling ?? true,
+          pf_applicable: candidateData.pf_applicable ?? activeRule?.pf_enabled_default ?? true,
+          pf_ceiling: candidateData.pf_ceiling ?? activeRule?.pf_enforce_ceiling_default ?? true,
           pf_contribution_mode: candidateData.pf_contribution_mode || 'shared',
-          pf_employer_rate: Number(candidateData.pf_employer_rate ?? 0.12),
-          pf_employee_rate: Number(candidateData.pf_employee_rate ?? 0.12),
-          esic_applicable: candidateData.esic_applicable ?? true,
+          pf_employer_rate: Number(candidateData.pf_employer_rate ?? activeRule?.pf_employer_rate ?? 0.13),
+          pf_employee_rate: Number(candidateData.pf_employee_rate ?? activeRule?.pf_employee_rate ?? 0.12),
+          esic_applicable: candidateData.esic_applicable ?? activeRule?.esic_enabled_default ?? true,
           esic_contribution_mode: candidateData.esic_contribution_mode || 'shared',
-          esic_employer_rate: Number(candidateData.esic_employer_rate ?? 0.0325),
-          esic_employee_rate: Number(candidateData.esic_employee_rate ?? 0.0075),
+          esic_employer_rate: Number(candidateData.esic_employer_rate ?? activeRule?.esic_employer_rate ?? 0.0325),
+          esic_employee_rate: Number(candidateData.esic_employee_rate ?? activeRule?.esic_employee_rate ?? 0.0075),
           office: { name: candidateData.office || 'Head Office', address: '', city: '', state: '' },
           company: { name: candidateData.company || 'BP Marketing' }
         };

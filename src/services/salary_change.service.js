@@ -64,7 +64,7 @@ class SalaryChangeService {
       performance_allowance: Number(activeStruct?.performance_allowance ?? emp.performance_allowance ?? 0),
       pf_applicable: activeStruct ? Boolean(activeStruct.pf_applicable) : Boolean(emp.pf_applicable),
       pf_ceiling: activeStruct ? Boolean(activeStruct.pf_ceiling) : Boolean(emp.pf_ceiling),
-      pf_wage_limit: Number(activeStruct?.pf_wage_limit ?? 25000),
+      pf_wage_limit: Number(activeStruct?.pf_wage_limit ?? 15000),
       esic_applicable: activeStruct ? Boolean(activeStruct.esic_applicable) : Boolean(emp.esic_applicable),
       esic_wage_limit: Number(activeStruct?.esic_wage_limit ?? 21000),
       pt_applicable: activeStruct ? activeStruct.pt_applicable !== false : emp.pt_applicable !== false,
@@ -122,40 +122,54 @@ class SalaryChangeService {
         ? Boolean(data.isMonthly)
         : (data.amount === undefined && Number(data.fixed_gross) > 0 && calculationBasis === 'Gross');
 
-      const calc = calculateSalaryStructure({
-        basis: calculationBasis,
-        amount: targetAmount,
-        isMonthly,
-        state,
-        wagesCategory,
-        minimumWage: activeRule.enforce_min_wage_floor ? minWage : 0,
-        basicPct: Number(data.basic_pct ?? activeRule.basic_pct ?? 0.50),
-        isMetro,
-        hraApplicable,
-        hraPct,
-        otherFixedAllowances: Number(data.other_fixed_allowances ?? data.otherFixedAllowances ?? 0),
-        pfApplicable,
-        pfWageLimit: pfCeiling ? activeRule.pf_wage_ceiling : pfWageLimit,
-        employerPfPct: pfEmployerRate,
-        employeePfPct: pfEmployeeRate,
-        esicApplicable,
-        esicCalcBase,
-        esicWageLimit,
-        employerEsicPct: esicEmployerRate,
-        employeeEsicPct: esicEmployeeRate,
-        gratuityApplicable,
-        gratuityPct: Number(data.gratuity_pct ?? activeRule.gratuity_rate ?? 0.0481),
-        bonusApplicable,
-        bonusPct: Number(data.bonus_pct ?? activeRule.bonus_rate ?? 0.0833),
-        ptApplicable,
-        gender: emp.gender || 'All',
-        tdsMonthly: Number(data.tds_monthly ?? 0),
-        lwfMonthly: Number(data.lwf_monthly ?? 0),
-        loanEmiMonthly: Number(data.loan_emi_monthly ?? 0),
-        otherDeductionsMonthly: Number(data.other_deductions_monthly ?? 0),
-        currentTakeHome: Number(data.current_take_home ?? 0),
-        customPtSlabs: ptSlabs,
-      });
+      const explicitOtherAnnual = data.other_fixed_allowances ?? data.otherFixedAllowances;
+      const fixedAllowanceAnnual = explicitOtherAnnual !== undefined
+        ? Number(explicitOtherAnnual)
+        : (Number(data.conveyance || 0) + Number(data.medical_allowance || 0) + Number(data.performance_allowance || 0)) * 12;
+
+      const resolvedPfCap = pfCeiling
+        ? Number(data.pf_wage_limit ?? data.pfWageLimit ?? activeRule.pf_wage_ceiling ?? 15000)
+        : (data.pf_wage_limit !== undefined || data.pfWageLimit !== undefined ? pfWageLimit : 0);
+
+      const calc = await payrollRuleService.calculateWithGlobalRules(
+        {
+          basis: calculationBasis,
+          amount: targetAmount,
+          isMonthly,
+          state,
+          wagesCategory,
+          minimumWage: activeRule.enforce_min_wage_floor ? minWage : 0,
+          basicPct: Number(data.basic_pct ?? activeRule.basic_pct ?? 0.50),
+          isMetro,
+          hraApplicable,
+          hraPct,
+          otherFixedAllowances: fixedAllowanceAnnual,
+          pfApplicable,
+          pfCeiling,
+          pfWageLimit: resolvedPfCap,
+          employerPfPct: pfEmployerRate,
+          employeePfPct: pfEmployeeRate,
+          esicApplicable,
+          esicCalcBase,
+          esicWageLimit,
+          employerEsicPct: esicEmployerRate,
+          employeeEsicPct: esicEmployeeRate,
+          gratuityApplicable,
+          gratuityPct: Number(data.gratuity_pct ?? activeRule.gratuity_rate ?? 0.0481),
+          bonusApplicable,
+          bonusPct: Number(data.bonus_pct ?? activeRule.bonus_rate ?? 0.0833),
+          ptApplicable,
+          gender: emp.gender || 'All',
+          tdsMonthly: Number(data.tds_monthly ?? 0),
+          lwfMonthly: Number(data.lwf_monthly ?? 0),
+          loanEmiMonthly: Number(data.loan_emi_monthly ?? 0),
+          otherDeductionsMonthly: Number(data.other_deductions_monthly ?? 0),
+          currentTakeHome: Number(data.current_take_home ?? 0),
+          applyBrackets: data.apply_brackets !== undefined ? Boolean(data.apply_brackets) : syncWithGlobalRules,
+        },
+        activeRule,
+        { ptSlabs, skipDbLookup: true }
+      );
 
       return {
         payload: {
@@ -179,26 +193,26 @@ class SalaryChangeService {
           conveyance: Number(data.conveyance || 0),
           medical_allowance: Number(data.medical_allowance || 0),
           performance_allowance: Number(data.performance_allowance || 0),
-          pf_applicable: pfApplicable,
+          pf_applicable: calc.meta.pfApplicable,
           pf_ceiling: pfCeiling,
-          pf_wage_limit: pfCeiling ? activeRule.pf_wage_ceiling : pfWageLimit,
+          pf_wage_limit: resolvedPfCap,
           pf_contribution_mode: pfContributionMode,
           pf_employee_rate: pfEmployeeRate,
           pf_employer_rate: pfEmployerRate,
-          esic_applicable: esicApplicable,
+          esic_applicable: calc.meta.esicApplicable,
           esic_calc_base: esicCalcBase,
           esic_wage_limit: esicWageLimit,
           esic_contribution_mode: esicContributionMode,
           esic_employee_rate: esicEmployeeRate,
           esic_employer_rate: esicEmployerRate,
-          gratuity_applicable: gratuityApplicable,
-          gratuity_pct: activeRule.gratuity_rate,
+          gratuity_applicable: calc.meta.gratuityApplicable,
+          gratuity_pct: Number(data.gratuity_pct ?? activeRule.gratuity_rate ?? 0.0481),
           gratuity_amount: calc.annual.gratuity,
-          bonus_applicable: bonusApplicable,
-          bonus_pct: activeRule.bonus_rate,
+          bonus_applicable: calc.meta.bonusApplicable,
+          bonus_pct: Number(data.bonus_pct ?? activeRule.bonus_rate ?? 0.0833),
           statutory_bonus: calc.annual.statutoryBonus,
           exgratia_bonus: calc.annual.exgratiaBonus,
-          pt_applicable: ptApplicable,
+          pt_applicable: calc.meta.ptApplicable,
           pt_amount: calc.monthly.pt,
           tds_monthly: Number(data.tds_monthly || 0),
           lwf_monthly: Number(data.lwf_monthly || 0),
@@ -213,7 +227,14 @@ class SalaryChangeService {
       };
     }
 
-    // Manual Mode: validate every statutory rule strictly
+    // Manual Mode: validate every statutory rule strictly against Active Global Rule Policy
+    const manualBasicPct = Number(data.basic_pct ?? activeRule.basic_pct ?? 0.50);
+    const manualGratRate = Number(data.gratuity_pct ?? activeRule.gratuity_rate ?? 0.0481);
+    const manualBonusRate = Number(data.bonus_pct ?? activeRule.bonus_rate ?? 0.0833);
+    const resolvedManualPfCap = pfCeiling
+      ? Number(activeRule.pf_wage_ceiling ?? 15000)
+      : (data.pf_wage_limit !== undefined || data.pfWageLimit !== undefined ? pfWageLimit : 0);
+
     const basic = round2(Number(data.basic_salary) || 0);
     const hra = hraApplicable ? round2(Number(data.hra ?? Math.round(basic * hraPct))) : 0;
     const conveyance = round2(Number(data.conveyance) || 0);
@@ -229,8 +250,8 @@ class SalaryChangeService {
       ? special
       : Math.max(0, round2(gross - (basic + hra + conveyance + medical + performance + other)));
 
-    const pfBase = (pfCeiling ? 15000 : pfWageLimit) > 0
-      ? Math.min(basic, pfCeiling ? 15000 : pfWageLimit)
+    const pfBase = resolvedManualPfCap > 0
+      ? Math.min(basic, resolvedManualPfCap)
       : basic;
     const empPf = pfApplicable && ['shared', 'employee_only'].includes(pfContributionMode)
       ? round2(pfBase * pfEmployeeRate)
@@ -240,14 +261,15 @@ class SalaryChangeService {
       : 0;
 
     const esicBase = esicCalcBase.toLowerCase() === 'gross' ? gross : basic;
-    const empEsic = esicApplicable && ['shared', 'employee_only'].includes(esicContributionMode)
+    const esicWithinCeiling = esicWageLimit <= 0 || gross <= esicWageLimit;
+    const empEsic = esicApplicable && esicWithinCeiling && ['shared', 'employee_only'].includes(esicContributionMode)
       ? round2(esicBase * esicEmployeeRate)
       : 0;
-    const erEsic = esicApplicable && ['shared', 'employer_only'].includes(esicContributionMode)
+    const erEsic = esicApplicable && esicWithinCeiling && ['shared', 'employer_only'].includes(esicContributionMode)
       ? round2(esicBase * esicEmployerRate)
       : 0;
 
-    const gratuityAnnual = gratuityApplicable ? round2(basic * 12 * 0.0481) : 0;
+    const gratuityAnnual = gratuityApplicable ? round2(basic * 12 * manualGratRate) : 0;
     const monthlyCtc = round2(gross + erPf + erEsic + (gratuityAnnual / 12));
     const annualCtc = Number(data.annual_ctc) > 0 ? round2(Number(data.annual_ctc)) : round2(monthlyCtc * 12);
     const ptMonthly = !ptApplicable
@@ -266,7 +288,7 @@ class SalaryChangeService {
       basicMonthly: basic,
       hraMonthly: hra,
       specialMonthly: round2(gross - (basic + hra + conveyance + medical + performance + other)),
-      minimumWageMonthly: minWage,
+      minimumWageMonthly: activeRule.enforce_min_wage_floor ? minWage : 0,
       isMetro,
       hraApplicable,
       pfApplicable,
@@ -275,6 +297,9 @@ class SalaryChangeService {
       state,
       ptApplicable,
       ptMonthly,
+      basicPct: manualBasicPct,
+      hraMetroPct: activeRule.hra_metro_pct,
+      hraNonMetroPct: activeRule.hra_non_metro_pct,
     });
 
     if (!compliance.compliant) {
@@ -291,7 +316,7 @@ class SalaryChangeService {
         wages_category: wagesCategory,
         minimum_wage: minWage,
         is_metro: isMetro,
-        basic_pct: round2(annualCtc > 0 ? (basic * 12) / annualCtc : 0.50),
+        basic_pct: round2(annualCtc > 0 ? (basic * 12) / annualCtc : manualBasicPct),
         hra_pct: hraPct,
         hra_applicable: hraApplicable,
         annual_ctc: annualCtc,
@@ -305,7 +330,7 @@ class SalaryChangeService {
         performance_allowance: performance,
         pf_applicable: pfApplicable,
         pf_ceiling: pfCeiling,
-        pf_wage_limit: pfCeiling ? 15000 : pfWageLimit,
+        pf_wage_limit: resolvedManualPfCap,
         pf_contribution_mode: pfContributionMode,
         pf_employee_rate: pfEmployeeRate,
         pf_employer_rate: pfEmployerRate,
@@ -316,8 +341,10 @@ class SalaryChangeService {
         esic_employee_rate: esicEmployeeRate,
         esic_employer_rate: esicEmployerRate,
         gratuity_applicable: gratuityApplicable,
+        gratuity_pct: manualGratRate,
         gratuity_amount: gratuityAnnual,
         bonus_applicable: bonusApplicable,
+        bonus_pct: manualBonusRate,
         pt_applicable: ptApplicable,
         pt_amount: ptMonthly,
         tds_monthly: tdsMonthly,
@@ -326,7 +353,7 @@ class SalaryChangeService {
         other_deductions_monthly: otherDedMonthly,
         net_take_home: netTakeHome,
         current_take_home: Number(data.current_take_home || 0),
-        effective_work_days: Number(data.effective_work_days || 26),
+        effective_work_days: Number(data.effective_work_days || activeRule.default_work_days || 26),
       },
       compliance,
       breakdown: null,
