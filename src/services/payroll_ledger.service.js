@@ -63,7 +63,7 @@ class PayrollLedgerService {
 
   // ── Calculation helpers (mirror frontend calculateProductionNet) ──
 
-  _calculateRow(row, daysInMonth = 28, slabs) {
+  _calculateRow(row, daysInMonth = 28, slabs, activeRule = null) {
     const D = daysInMonth;
     const elapsedDays = row._elapsedDays != null ? Math.min(row._elapsedDays, D) : D;
 
@@ -112,16 +112,18 @@ class PayrollLedgerService {
     // ── Contribution modes & rates (Phase 8) ──
     const pfContributionMode = row.pf_contribution_mode || 'shared';
     const esicContributionMode = row.esic_contribution_mode || 'shared';
-    const pfEmployeeRate = Number(row.pf_employee_rate ?? 0.12);
-    const pfEmployerRate = Number(row.pf_employer_rate ?? 0.12);
-    const esicEmployeeRate = Number(row.esic_employee_rate ?? 0.0075);
-    const esicEmployerRate = Number(row.esic_employer_rate ?? 0.0325);
+    const pfEmployeeRate = Number(row.pf_employee_rate ?? activeRule?.pf_employee_rate ?? 0.12);
+    const pfEmployerRate = Number(row.pf_employer_rate ?? activeRule?.pf_employer_rate ?? 0.13);
+    const esicEmployeeRate = Number(row.esic_employee_rate ?? activeRule?.esic_employee_rate ?? 0.0075);
+    const esicEmployerRate = Number(row.esic_employer_rate ?? activeRule?.esic_employer_rate ?? 0.0325);
+    const pfWageCap = Number(row.pf_wage_limit || activeRule?.pf_wage_ceiling || 15000);
+    const esicWageCap = Number(row.esic_wage_limit || activeRule?.esic_wage_ceiling || 21000);
 
     // ── PF: respect contribution mode ──
     let pf = 0;
     let pfEmployer = 0;
     if (row.pf_applicable) {
-      const pfBase = row.pf_ceiling ? Math.min(basic, 15000) : basic;
+      const pfBase = row.pf_ceiling ? Math.min(basic, pfWageCap) : basic;
       switch (pfContributionMode) {
         case 'employee_only':
           pf = Math.round(pfBase * pfEmployeeRate);
@@ -146,10 +148,18 @@ class PayrollLedgerService {
     // ── ESIC: respect contribution mode ──
     let esi = 0;
     let esiEmployer = 0;
-    if (row.esic_applicable) {
+    if (row.esic_applicable && fixedGross <= esicWageCap) {
       switch (esicContributionMode) {
         case 'shared':
           esi = Math.ceil(totalEarnings * esicEmployeeRate);
+          esiEmployer = Math.ceil(totalEarnings * esicEmployerRate);
+          break;
+        case 'employee_only':
+          esi = Math.ceil(totalEarnings * esicEmployeeRate);
+          esiEmployer = 0;
+          break;
+        case 'employer_only':
+          esi = 0;
           esiEmployer = Math.ceil(totalEarnings * esicEmployerRate);
           break;
         case 'none':
@@ -213,7 +223,11 @@ class PayrollLedgerService {
       await this._getDynamicDaysInMonth(currentMonth + 1, currentYear);
     const elapsedWorkingDays = countElapsedWorkingDays(currentYear, currentMonth + 1, now, null, weekendDays, holidays);
 
-    const ptSlabs = await getPTSlabs();
+    const payrollRuleService = require('./payroll_rule.service');
+    const [ptSlabs, activeRule] = await Promise.all([
+      getPTSlabs(),
+      payrollRuleService.getActiveRuleConfig(),
+    ]);
 
     // Fetch active companies for filter metadata
     const allCompanies = await Company.findAll({
@@ -359,7 +373,7 @@ class PayrollLedgerService {
       const calculation = this._calculateRow({
         ...baseData,
         _elapsedDays: elapsedWorkingDays,
-      }, dynamicDays, ptSlabs);
+      }, dynamicDays, ptSlabs, activeRule);
 
       // 2. Projected calculation (Full Month Cost assuming no more absences)
       // For projected, we assume they work all remaining days, so elapsedDays = D.
@@ -367,7 +381,7 @@ class PayrollLedgerService {
       const projectedCalculation = this._calculateRow({
         ...baseData,
         _elapsedDays: dynamicDays, // full month elapsed
-      }, dynamicDays, ptSlabs);
+      }, dynamicDays, ptSlabs, activeRule);
 
       // We inject projectedFullMonthCTC and dailyCost directly from the backend
       const projectedMonthly = projectedCalculation.totalMonthlyCTC;
@@ -1354,7 +1368,11 @@ class PayrollLedgerService {
       const daysInfo = await this._getDynamicDaysInMonth(cycle.month_index + 1, cycle.year);
       dynamicDays = daysInfo.workingDays || 30;
     }
-    const ptSlabs = await getPTSlabs();
+    const payrollRuleService = require('./payroll_rule.service');
+    const [ptSlabs, activeRule] = await Promise.all([
+      getPTSlabs(),
+      payrollRuleService.getActiveRuleConfig(),
+    ]);
     const calculation = this._calculateRow({
       ...emp.toJSON(),
       ...entry.toJSON(),
@@ -1453,7 +1471,11 @@ class PayrollLedgerService {
 
     // ── Automatic Salary Slip Generation into Payslip Table (Req 3.1 & 3.2) ──
     const { workingDays: dynamicDays } = await this._getDynamicDaysInMonth(cycle.month_index + 1, cycle.year);
-    const ptSlabs = await getPTSlabs();
+    const payrollRuleService = require('./payroll_rule.service');
+    const [ptSlabs, activeRule] = await Promise.all([
+      getPTSlabs(),
+      payrollRuleService.getActiveRuleConfig(),
+    ]);
 
     for (const entry of entries) {
       const emp = entry.employee;
@@ -1501,7 +1523,9 @@ class PayrollLedgerService {
         performance_allowance: structure?.performance_allowance || emp.performance_allowance || 0,
       };
 
-      const calc = this._calculateRow(row, dynamicDays, ptSlabs);
+      const payrollRuleService = require('./payroll_rule.service');
+      const activeRuleDisburse = await payrollRuleService.getActiveRuleConfig();
+      const calc = this._calculateRow(row, dynamicDays, ptSlabs, activeRuleDisburse);
 
       const musterDays = entry.total_muster_days || dynamicDays;
       const payableDays = calc.payableDays;
@@ -1968,7 +1992,11 @@ class PayrollLedgerService {
         ? countElapsedWorkingDays(targetYear, targetMonth, now, null, weekendDays, holidays)
         : dynamicDays;
 
-      const ptSlabs = await getPTSlabs();
+      const payrollRuleService = require('./payroll_rule.service');
+    const [ptSlabs, activeRule] = await Promise.all([
+      getPTSlabs(),
+      payrollRuleService.getActiveRuleConfig(),
+    ]);
 
       let cycle = await PayrollCycle.findOne({
         where: { month_index: monthIndex, year: targetYear },

@@ -35,90 +35,8 @@ class SalaryStructureController {
    */
   async calculateCTC(req, res, next) {
     try {
-      const {
-        basis = 'CTC',
-        amount = 0,
-        isMonthly = true,
-        state = 'MP',
-        wagesCategory = 'Skilled',
-        basicPct = 0.50,
-        isMetro,
-        hraApplicable = true,
-        hraPct = 0.40,
-        otherFixedAllowances = 0,
-        pfApplicable = false,
-        pfWageLimit = 25000,
-        employerPfPct = 0.13,
-        employeePfPct = 0.12,
-        esicApplicable = false,
-        esicCalcBase = 'Basic',
-        esicWageLimit = 21000,
-        employerEsicPct = 0.0325,
-        employeeEsicPct = 0.0075,
-        gratuityApplicable = true,
-        gratuityPct = 0.0481,
-        bonusApplicable = false,
-        bonusPct = 0.0833,
-        ptApplicable = true,
-        gender = 'All',
-        tdsMonthly = 0,
-        lwfMonthly = 0,
-        loanEmiMonthly = 0,
-        otherDeductionsMonthly = 0,
-        currentTakeHome = 0,
-      } = req.body;
-
-      // 1. Fetch Minimum Wage from DB if not manually passed
-      let minWage = Number(req.body.minimumWage);
-      if (isNaN(minWage) || minWage <= 0) {
-        const mwRecord = await MinimumWage.findOne({
-          where: { state, wages_category: wagesCategory, is_active: true },
-        });
-        minWage = mwRecord ? Number(mwRecord.monthly_wage) : 0;
-      }
-
-      // 2. Fetch all PT slabs from DB
-      const ptSlabs = await ProfessionalTaxSlab.findAll({ raw: true });
-
-      const resolvedMetro = isMetro !== undefined ? Boolean(isMetro) : (Number(hraPct) >= 0.49);
-      const resolvedHraPct = hraApplicable === false ? 0 : (isMetro !== undefined ? (resolvedMetro ? 0.50 : 0.40) : Number(hraPct));
-
-      // 3. Compute breakup
-      const result = calculateSalaryStructure({
-        basis,
-        amount: Number(amount) || 0,
-        isMonthly: Boolean(isMonthly),
-        state,
-        wagesCategory,
-        minimumWage: minWage,
-        basicPct: Number(basicPct),
-        isMetro: resolvedMetro,
-        hraApplicable: hraApplicable !== false,
-        hraPct: resolvedHraPct,
-        otherFixedAllowances: Number(otherFixedAllowances) || 0,
-        pfApplicable,
-        pfWageLimit: Number(pfWageLimit),
-        employerPfPct: Number(employerPfPct),
-        employeePfPct: Number(employeePfPct),
-        esicApplicable,
-        esicCalcBase,
-        esicWageLimit: Number(esicWageLimit),
-        employerEsicPct: Number(employerEsicPct),
-        employeeEsicPct: Number(employeeEsicPct),
-        gratuityApplicable,
-        gratuityPct: Number(gratuityPct),
-        bonusApplicable,
-        bonusPct: Number(bonusPct),
-        ptApplicable,
-        gender,
-        tdsMonthly: Number(tdsMonthly) || 0,
-        lwfMonthly: Number(lwfMonthly) || 0,
-        loanEmiMonthly: Number(loanEmiMonthly) || 0,
-        otherDeductionsMonthly: Number(otherDeductionsMonthly) || 0,
-        currentTakeHome: Number(currentTakeHome) || 0,
-        customPtSlabs: ptSlabs,
-      });
-
+      const payrollRuleService = require('../services/payroll_rule.service');
+      const result = await payrollRuleService.calculateWithGlobalRules(req.body || {});
       return res.status(200).json({
         success: true,
         data: result,
@@ -347,6 +265,8 @@ class SalaryStructureController {
           hraPct: resolvedHraPct,
           hraApplicable: struct?.hra_applicable !== false,
           structureMode: struct?.structure_mode || 'standard',
+          syncWithGlobalRules: struct?.sync_with_global_rules !== false && struct?.structure_mode !== 'manual',
+          ruleConfigVersion: Number(struct?.rule_config_version || 1),
           wagesCategory: empCat,
           minimumWageMonthly: minWageMonthly,
           structureId: struct?.id || null,
@@ -1233,6 +1153,94 @@ class SalaryStructureController {
       return res.send(buffer);
     } catch (err) {
       logger.error('Error exporting salary structures excel:', err);
+      next(err);
+    }
+  }
+
+  // ── Global Single-Source Payroll Rule Engine Hub & Governance ──
+
+  async getActiveGlobalRules(req, res, next) {
+    try {
+      const payrollRuleService = require('../services/payroll_rule.service');
+      const config = await payrollRuleService.getActiveRuleConfig();
+      return res.status(200).json({ success: true, data: config });
+    } catch (err) {
+      next(err);
+    }
+  }
+
+  async getGlobalRuleProposals(req, res, next) {
+    try {
+      const payrollRuleService = require('../services/payroll_rule.service');
+      const status = req.query.status || 'ALL';
+      const rows = await payrollRuleService.listRuleVersions({ status });
+      return res.status(200).json({ success: true, data: rows });
+    } catch (err) {
+      next(err);
+    }
+  }
+
+  async simulateGlobalRuleImpact(req, res, next) {
+    try {
+      const payrollRuleService = require('../services/payroll_rule.service');
+      const impact = await payrollRuleService.simulateRuleImpact(req.body || {});
+      return res.status(200).json({ success: true, data: impact });
+    } catch (err) {
+      next(err);
+    }
+  }
+
+  async submitGlobalRuleProposal(req, res, next) {
+    try {
+      const payrollRuleService = require('../services/payroll_rule.service');
+      const perms = req.user?.permissions || [];
+      const roleName = String(req.user?.roleDetails?.name || req.user?.role || '').toUpperCase();
+      const canDirectApprove =
+        roleName === 'SUPER_ADMIN' ||
+        roleName === 'ADMIN' ||
+        perms.includes('*') ||
+        perms.includes('payroll:approve_salary_change') ||
+        perms.includes('payroll:approve');
+
+      const autoApprove = canDirectApprove && req.body?.applyImmediately === true;
+      const result = await payrollRuleService.submitRuleProposal(req.body || {}, req.user, autoApprove);
+      return res.status(result.pending_approval ? 202 : 200).json({
+        success: true,
+        ...result,
+      });
+    } catch (err) {
+      next(err);
+    }
+  }
+
+  async approveGlobalRuleProposal(req, res, next) {
+    try {
+      const payrollRuleService = require('../services/payroll_rule.service');
+      const result = await payrollRuleService.approveAndApplyRuleProposal(
+        req.params.id,
+        req.user,
+        req.body?.approval_remarks || req.body?.remarks || ''
+      );
+      return res.status(200).json({ success: true, ...result });
+    } catch (err) {
+      next(err);
+    }
+  }
+
+  async rejectGlobalRuleProposal(req, res, next) {
+    try {
+      const payrollRuleService = require('../services/payroll_rule.service');
+      const rejected = await payrollRuleService.rejectRuleProposal(
+        req.params.id,
+        req.user,
+        req.body?.rejection_reason || req.body?.reason || ''
+      );
+      return res.status(200).json({
+        success: true,
+        data: rejected,
+        message: 'Global payroll rule proposal rejected.',
+      });
+    } catch (err) {
       next(err);
     }
   }

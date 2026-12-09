@@ -13,6 +13,7 @@ const { AppError } = require('../middleware/error.middleware');
 const { Op } = require('sequelize');
 const logger = require('../utils/logger');
 const { SALARY_REVISION_TYPES } = require('../utils/constants');
+const payrollRuleService = require('./payroll_rule.service');
 const {
   calculateSalaryStructure,
   calculateProfessionalTax,
@@ -73,7 +74,11 @@ class SalaryChangeService {
   }
 
   async computeProposedStructure(emp, data = {}, transaction = null) {
+    const activeRule = await payrollRuleService.getActiveRuleConfig();
     const structureMode = data.structure_mode === 'manual' ? 'manual' : 'standard';
+    const syncWithGlobalRules = data.sync_with_global_rules !== undefined
+      ? Boolean(data.sync_with_global_rules)
+      : structureMode !== 'manual';
     const state = data.state || emp.office?.state || emp.office?.city || emp.location || 'MP';
     const wagesCategory = data.wages_category || data.wagesCategory || 'Skilled';
     const isMetro = data.is_metro !== undefined
@@ -82,7 +87,7 @@ class SalaryChangeService {
           ? Boolean(data.isMetro)
           : Boolean(emp.office?.is_metro ?? isMetroLocation(emp.office?.city || emp.office?.name || emp.location)));
     const hraApplicable = data.hra_applicable !== false && data.hraApplicable !== false;
-    const hraPct = !hraApplicable ? 0 : (isMetro ? 0.50 : 0.40);
+    const hraPct = !hraApplicable ? 0 : (isMetro ? activeRule.hra_metro_pct : activeRule.hra_non_metro_pct);
 
     let minWage = Number(data.minimum_wage ?? data.minimumWage);
     if (isNaN(minWage) || minWage <= 0) {
@@ -94,21 +99,21 @@ class SalaryChangeService {
     }
 
     const ptSlabs = await ProfessionalTaxSlab.findAll({ raw: true, transaction });
-    const pfApplicable = data.pf_applicable !== undefined ? Boolean(data.pf_applicable) : Boolean(data.pfApplicable);
-    const esicApplicable = data.esic_applicable !== undefined ? Boolean(data.esic_applicable) : Boolean(data.esicApplicable);
-    const ptApplicable = data.pt_applicable !== undefined ? data.pt_applicable !== false : data.ptApplicable !== false;
-    const pfWageLimit = Number(data.pf_wage_limit ?? data.pfWageLimit ?? 25000);
-    const esicWageLimit = Number(data.esic_wage_limit ?? data.esicWageLimit ?? 21000);
-    const esicCalcBase = data.esic_calc_base || data.esicCalcBase || 'Basic';
-    const pfCeiling = Boolean(data.pf_ceiling);
+    const pfApplicable = data.pf_applicable !== undefined ? Boolean(data.pf_applicable) : (data.pfApplicable !== undefined ? Boolean(data.pfApplicable) : activeRule.pf_enabled_default);
+    const esicApplicable = data.esic_applicable !== undefined ? Boolean(data.esic_applicable) : (data.esicApplicable !== undefined ? Boolean(data.esicApplicable) : activeRule.esic_enabled_default);
+    const ptApplicable = data.pt_applicable !== undefined ? data.pt_applicable !== false : (data.ptApplicable !== undefined ? data.ptApplicable !== false : activeRule.pt_enabled_default);
+    const pfWageLimit = Number(data.pf_wage_limit ?? data.pfWageLimit ?? activeRule.pf_wage_ceiling ?? 15000);
+    const esicWageLimit = Number(data.esic_wage_limit ?? data.esicWageLimit ?? activeRule.esic_wage_ceiling ?? 21000);
+    const esicCalcBase = data.esic_calc_base || data.esicCalcBase || activeRule.esic_calc_base_default || 'Gross';
+    const pfCeiling = data.pf_ceiling !== undefined ? Boolean(data.pf_ceiling) : activeRule.pf_enforce_ceiling_default;
     const pfContributionMode = data.pf_contribution_mode || 'shared';
     const esicContributionMode = data.esic_contribution_mode || 'shared';
-    const pfEmployeeRate = Number(data.pf_employee_rate ?? 0.12);
-    const pfEmployerRate = Number(data.pf_employer_rate ?? 0.13);
-    const esicEmployeeRate = Number(data.esic_employee_rate ?? 0.0075);
-    const esicEmployerRate = Number(data.esic_employer_rate ?? 0.0325);
-    const bonusApplicable = Boolean(data.bonus_applicable ?? data.bonusApplicable);
-    const gratuityApplicable = data.gratuity_applicable !== false && data.gratuityApplicable !== false;
+    const pfEmployeeRate = Number(data.pf_employee_rate ?? activeRule.pf_employee_rate ?? 0.12);
+    const pfEmployerRate = Number(data.pf_employer_rate ?? activeRule.pf_employer_rate ?? 0.13);
+    const esicEmployeeRate = Number(data.esic_employee_rate ?? activeRule.esic_employee_rate ?? 0.0075);
+    const esicEmployerRate = Number(data.esic_employer_rate ?? activeRule.esic_employer_rate ?? 0.0325);
+    const bonusApplicable = data.bonus_applicable !== undefined ? Boolean(data.bonus_applicable) : (data.bonusApplicable !== undefined ? Boolean(data.bonusApplicable) : activeRule.bonus_enabled_default);
+    const gratuityApplicable = data.gratuity_applicable !== undefined ? data.gratuity_applicable !== false : (data.gratuityApplicable !== undefined ? data.gratuityApplicable !== false : activeRule.gratuity_enabled_default);
 
     if (structureMode === 'standard') {
       const calculationBasis = data.calculation_basis || data.calculationBasis || (Number(data.fixed_gross) > 0 && !data.amount ? 'Gross' : 'CTC');
@@ -123,14 +128,14 @@ class SalaryChangeService {
         isMonthly,
         state,
         wagesCategory,
-        minimumWage: minWage,
-        basicPct: Number(data.basic_pct ?? 0.50),
+        minimumWage: activeRule.enforce_min_wage_floor ? minWage : 0,
+        basicPct: Number(data.basic_pct ?? activeRule.basic_pct ?? 0.50),
         isMetro,
         hraApplicable,
         hraPct,
         otherFixedAllowances: Number(data.other_fixed_allowances ?? data.otherFixedAllowances ?? 0),
         pfApplicable,
-        pfWageLimit: pfCeiling ? 15000 : pfWageLimit,
+        pfWageLimit: pfCeiling ? activeRule.pf_wage_ceiling : pfWageLimit,
         employerPfPct: pfEmployerRate,
         employeePfPct: pfEmployeeRate,
         esicApplicable,
@@ -139,7 +144,9 @@ class SalaryChangeService {
         employerEsicPct: esicEmployerRate,
         employeeEsicPct: esicEmployeeRate,
         gratuityApplicable,
+        gratuityPct: Number(data.gratuity_pct ?? activeRule.gratuity_rate ?? 0.0481),
         bonusApplicable,
+        bonusPct: Number(data.bonus_pct ?? activeRule.bonus_rate ?? 0.0833),
         ptApplicable,
         gender: emp.gender || 'All',
         tdsMonthly: Number(data.tds_monthly ?? 0),
@@ -153,12 +160,14 @@ class SalaryChangeService {
       return {
         payload: {
           structure_mode: 'standard',
+          sync_with_global_rules: syncWithGlobalRules,
+          rule_config_version: activeRule.version,
           calculation_basis: calculationBasis,
           state,
           wages_category: wagesCategory,
           minimum_wage: minWage,
           is_metro: isMetro,
-          basic_pct: Number(data.basic_pct ?? 0.50),
+          basic_pct: Number(data.basic_pct ?? activeRule.basic_pct ?? 0.50),
           hra_pct: hraPct,
           hra_applicable: hraApplicable,
           annual_ctc: calc.annual.ctc,
@@ -172,7 +181,7 @@ class SalaryChangeService {
           performance_allowance: Number(data.performance_allowance || 0),
           pf_applicable: pfApplicable,
           pf_ceiling: pfCeiling,
-          pf_wage_limit: pfCeiling ? 15000 : pfWageLimit,
+          pf_wage_limit: pfCeiling ? activeRule.pf_wage_ceiling : pfWageLimit,
           pf_contribution_mode: pfContributionMode,
           pf_employee_rate: pfEmployeeRate,
           pf_employer_rate: pfEmployerRate,
@@ -183,8 +192,10 @@ class SalaryChangeService {
           esic_employee_rate: esicEmployeeRate,
           esic_employer_rate: esicEmployerRate,
           gratuity_applicable: gratuityApplicable,
+          gratuity_pct: activeRule.gratuity_rate,
           gratuity_amount: calc.annual.gratuity,
           bonus_applicable: bonusApplicable,
+          bonus_pct: activeRule.bonus_rate,
           statutory_bonus: calc.annual.statutoryBonus,
           exgratia_bonus: calc.annual.exgratiaBonus,
           pt_applicable: ptApplicable,
@@ -195,7 +206,7 @@ class SalaryChangeService {
           other_deductions_monthly: Number(data.other_deductions_monthly || 0),
           net_take_home: calc.monthly.netTakeHome,
           current_take_home: Number(data.current_take_home || 0),
-          effective_work_days: Number(data.effective_work_days || 26),
+          effective_work_days: Number(data.effective_work_days || activeRule.default_work_days || 26),
         },
         compliance: calc.meta.compliance,
         breakdown: calc,
@@ -273,6 +284,8 @@ class SalaryChangeService {
     return {
       payload: {
         structure_mode: 'manual',
+        sync_with_global_rules: false,
+        rule_config_version: activeRule.version,
         calculation_basis: 'CTC',
         state,
         wages_category: wagesCategory,

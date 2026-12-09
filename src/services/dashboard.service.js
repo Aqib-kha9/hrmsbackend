@@ -1,5 +1,7 @@
-const { Employee, AttendanceRecord, MonthlyAttendance, LeaveBalance, LeaveRequest, Payslip, SalaryStructure, Loan, Notification, TourExpense, Tour, sequelize } = require('../models');
+const { Employee, Office, AttendanceRecord, MonthlyAttendance, LeaveBalance, LeaveRequest, Payslip, SalaryStructure, Loan, Notification, TourExpense, Tour, sequelize } = require('../models');
 const { Op } = require('sequelize');
+const payrollRuleService = require('./payroll_rule.service');
+const { calculateProfessionalTax, isMetroLocation } = require('../utils/salaryCalculatorEngine');
 const {
   PT_SLABS,
   PF_RATES,
@@ -26,14 +28,20 @@ function getLocalDateString(date = new Date(), timeZone = TIMEZONE) {
 
 // ── Live salary calculation helpers (mirrors payroll.service.js logic) ──
 
-function calcBreakdown(fixedGross, workingDays = 26, absentDays = 0, elapsedDays = null) {
+function calcBreakdown(fixedGross, workingDays = 26, absentDays = 0, elapsedDays = null, {
+  basicPct = 0.50,
+  hraPct = 0.40,
+  hraApplicable = true,
+  storedBasic = null,
+  storedHra = null,
+} = {}) {
   const D = workingDays || 26;
   const effectiveDays = elapsedDays != null ? Math.min(elapsedDays, D) : D;
   const payableDays = Math.max(0, effectiveDays - (absentDays || 0));
 
-  const fixedBasic = Math.round(fixedGross * 0.40);
-  const fixedHra = Math.round(fixedBasic * 0.40);
-  const fixedOther = fixedGross - fixedBasic - fixedHra;
+  const fixedBasic = storedBasic != null && Number(storedBasic) > 0 ? Number(storedBasic) : Math.round(fixedGross * basicPct);
+  const fixedHra = hraApplicable === false ? 0 : (storedHra != null && Number(storedHra) >= 0 ? Number(storedHra) : Math.round(fixedBasic * hraPct));
+  const fixedOther = Math.max(0, fixedGross - fixedBasic - fixedHra);
 
   const basic = Math.round((fixedBasic / D) * payableDays);
   const hra = Math.round((fixedHra / D) * payableDays);
@@ -42,15 +50,8 @@ function calcBreakdown(fixedGross, workingDays = 26, absentDays = 0, elapsedDays
   return { basic, hra, other, payableDays, effectiveDays };
 }
 
-// calcElapsedDays removed as countElapsedWorkingDays now handles Dates natively
-
-function calcPT(gross, slabs) {
-  const activeSlabs = slabs || PT_SLABS;
-  for (const slab of activeSlabs) {
-    const toVal = slab.to === null || slab.to === undefined ? Infinity : slab.to;
-    if (gross >= slab.from && gross <= toVal) return slab.amount;
-  }
-  return 0;
+function calcPT(gross, slabs, state = 'MP', gender = 'All') {
+  return calculateProfessionalTax(gross, state, gender, slabs && slabs.length ? slabs : null);
 }
 
 /**
@@ -61,8 +62,13 @@ async function computeLivePayslip(employeeId, currentMonth, currentYear, monthly
   const monthNames = ['January', 'February', 'March', 'April', 'May', 'June',
     'July', 'August', 'September', 'October', 'November', 'December'];
 
-  // Fetch employee
-  const emp = await Employee.findByPk(employeeId);
+  // Fetch employee & global rule config
+  const [emp, activeRule] = await Promise.all([
+    Employee.findByPk(employeeId, {
+      include: [{ model: Office, as: 'office', attributes: ['id', 'state', 'city', 'is_metro'], required: false }],
+    }),
+    payrollRuleService.getActiveRuleConfig(),
+  ]);
   if (!emp) return null;
 
   // Fetch active / latest salary structure
@@ -75,15 +81,18 @@ async function computeLivePayslip(employeeId, currentMonth, currentYear, monthly
   }));
 
   const fixedGross = Number(str?.fixed_gross || emp.fixed_gross) || 0;
+  const empState = str?.state || emp.office?.state || emp.office?.city || emp.location || 'MP';
+  const isMetro = str?.is_metro !== undefined ? Boolean(str.is_metro) : Boolean(emp.office?.is_metro ?? isMetroLocation(empState));
   const pfApplicable = str ? str.pf_applicable : (emp.pf_applicable || false);
-  const pfCeiling = str ? str.pf_ceiling : (emp.pf_ceiling || false);
+  const pfCeiling = str ? str.pf_ceiling : (emp.pf_ceiling ?? activeRule.pf_enforce_ceiling_default);
+  const pfWageLimit = Number(str?.pf_wage_limit || activeRule.pf_wage_ceiling || 15000);
   const esicApplicable = str ? str.esic_applicable : (emp.esic_applicable || false);
   const pfContributionMode = str?.pf_contribution_mode || emp.pf_contribution_mode || 'shared';
   const esicContributionMode = str?.esic_contribution_mode || emp.esic_contribution_mode || 'shared';
-  const pfEmployeeRate = Number(str?.pf_employee_rate ?? 0.12);
-  const pfEmployerRate = Number(str?.pf_employer_rate ?? 0.12);
-  const esicEmployeeRate = Number(str?.esic_employee_rate ?? 0.0075);
-  const esicEmployerRate = Number(str?.esic_employer_rate ?? 0.0325);
+  const pfEmployeeRate = Number(str?.pf_employee_rate ?? activeRule.pf_employee_rate ?? 0.12);
+  const pfEmployerRate = Number(str?.pf_employer_rate ?? activeRule.pf_employer_rate ?? 0.13);
+  const esicEmployeeRate = Number(str?.esic_employee_rate ?? activeRule.esic_employee_rate ?? 0.0075);
+  const esicEmployerRate = Number(str?.esic_employer_rate ?? activeRule.esic_employer_rate ?? 0.0325);
 
   // ── Dynamic working days from weekend policy + holidays ──
   const weekendDays = await getWeekendDays();
@@ -126,10 +135,16 @@ async function computeLivePayslip(employeeId, currentMonth, currentYear, monthly
     };
   }
 
-  const bd = calcBreakdown(fixedGross, workingDays, absentDays, elapsedDays);
+  const bd = calcBreakdown(fixedGross, workingDays, absentDays, elapsedDays, {
+    basicPct: Number(str?.basic_pct || activeRule.basic_pct || 0.50),
+    hraPct: str?.hra_pct != null ? Number(str.hra_pct) : (isMetro ? activeRule.hra_metro_pct : activeRule.hra_non_metro_pct),
+    hraApplicable: str ? str.hra_applicable !== false : emp.hra_applicable !== false,
+    storedBasic: str?.basic_salary,
+    storedHra: str?.hra,
+  });
   const proratedGross = bd.basic + bd.hra + bd.other;
   const totalEarnings = proratedGross + conveyance + medicalAllowance;
-  const pfBase = pfCeiling ? Math.min(bd.basic, 15000) : bd.basic;
+  const pfBase = pfCeiling ? Math.min(bd.basic, pfWageLimit) : bd.basic;
 
   // PF
   let pfEmployee = 0, pfEmployer = 0;
@@ -153,7 +168,7 @@ async function computeLivePayslip(employeeId, currentMonth, currentYear, monthly
   }
 
   const ptApplicable = str ? (str.pt_applicable !== false) : true;
-  const professionalTax = ptApplicable ? calcPT(proratedGross, ptSlabs) : 0;
+  const professionalTax = ptApplicable ? calcPT(proratedGross, ptSlabs, empState, emp.gender || 'All') : 0;
   const totalDeductions = pfEmployee + esiEmployee + professionalTax;
   const netSalary = totalEarnings - totalDeductions;
   const ctc = totalEarnings + pfEmployer + esiEmployer;

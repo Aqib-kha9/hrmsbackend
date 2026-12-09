@@ -26,6 +26,16 @@ const SalaryStructure = sequelize.define('SalaryStructure', {
     defaultValue: 'standard',
     comment: 'Standard auto CTC engine or Manual component override with statutory validation',
   },
+  sync_with_global_rules: {
+    type: DataTypes.BOOLEAN,
+    defaultValue: true,
+    comment: 'When true, automatically recalculates when Management approves new Global Payroll Rules',
+  },
+  rule_config_version: {
+    type: DataTypes.INTEGER,
+    defaultValue: 1,
+    comment: 'Global PayrollRuleConfig version used to compute this structure',
+  },
   is_metro: {
     type: DataTypes.BOOLEAN,
     defaultValue: false,

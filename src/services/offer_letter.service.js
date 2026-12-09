@@ -1,7 +1,9 @@
     const PDFDocument = require('pdfkit');
 const { amountToWords, salaryToWords } = require('../utils/amount-to-words');
-const { Letter } = require('../models');
+const { Letter, Office } = require('../models');
 const emailService = require('./email.service');
+const payrollRuleService = require('./payroll_rule.service');
+const { isMetroLocation } = require('../utils/salaryCalculatorEngine');
 const logger = require('../utils/logger');
 
 // Company logo embedded as base64 buffer — deploys with source code,
@@ -33,9 +35,11 @@ class OfferLetterService {
    * @param {number} performanceAllowance
    * @returns {{ basic: number, hra: number, conveyance: number, medicalAllowance: number, specialAllowance: number, performanceAllowance: number, otherAllowance: number }}
    */
-  _calculateBreakup(fixedGross, hraApplicable = true, conveyance = 0, medicalAllowance = 0, specialAllowance = 0, performanceAllowance = 0) {
-    const basic = Math.round(fixedGross * 0.50);
-    const hra = hraApplicable !== false ? Math.round(basic * 0.40) : 0;
+  _calculateBreakup(fixedGross, hraApplicable = true, conveyance = 0, medicalAllowance = 0, specialAllowance = 0, performanceAllowance = 0, opts = {}) {
+    const basicPct = Number(opts.basicPct ?? 0.50);
+    const hraPct = Number(opts.hraPct ?? (opts.isMetro ? 0.50 : 0.40));
+    const basic = opts.storedBasic != null && Number(opts.storedBasic) > 0 ? Number(opts.storedBasic) : Math.round(fixedGross * basicPct);
+    const hra = hraApplicable === false ? 0 : (opts.storedHra != null && Number(opts.storedHra) >= 0 ? Number(opts.storedHra) : Math.round(basic * hraPct));
     const conv = Number(conveyance) || 0;
     const med = Number(medicalAllowance) || 0;
     const spec = Number(specialAllowance) || 0;
@@ -44,28 +48,18 @@ class OfferLetterService {
     return { basic, hra, conveyance: conv, medicalAllowance: med, specialAllowance: spec, performanceAllowance: perf, otherAllowance };
   }
 
-  /**
-   * Calculate CTC from salary structure.
-   *
-   * CTC = Gross + PF Employer + ESIC Employer
-   *
-   * @param {number} gross
-   * @param {number} basic
-   * @param {boolean} pfApplicable
-   * @param {boolean} pfCeiling
-   * @param {boolean} esicApplicable
-   * @returns {{ ctc: number, pfEmployer: number, esiEmployer: number }}
-   */
   _calculateCTC(gross, basic, pfApplicable, pfCeiling, esicApplicable, {
     pfContributionMode = 'shared',
     esicContributionMode = 'shared',
-    pfEmployerRate = 0.12,
+    pfEmployerRate = 0.13,
     esicEmployerRate = 0.0325,
+    pfWageLimit = 15000,
+    esicWageLimit = 21000,
   } = {}) {
     // ── PF employer contribution (Phase 8: respect modes) ──
     let pfEmployer = 0;
     if (pfApplicable) {
-      const pfBase = pfCeiling ? Math.min(basic, 15000) : basic;
+      const pfBase = pfCeiling ? Math.min(basic, pfWageLimit) : basic;
       switch (pfContributionMode) {
         case 'employer_only':
         case 'shared':
@@ -79,8 +73,8 @@ class OfferLetterService {
       }
     }
 
-    // ── ESIC employer contribution (Phase 8: respect modes) ──
-    const esiEmployer = esicApplicable && esicContributionMode === 'shared'
+    // ── ESIC employer contribution (Phase 8: respect modes & statutory ceiling) ──
+    const esiEmployer = esicApplicable && esicContributionMode === 'shared' && gross <= esicWageLimit
       ? Math.ceil(gross * esicEmployerRate)
       : 0;
 
@@ -96,8 +90,12 @@ class OfferLetterService {
    * @returns {Promise<Buffer>} PDF buffer
    */
   async generateOfferLetterPDF(employee, salaryStructure) {
+    const activeRule = await payrollRuleService.getActiveRuleConfig();
     const gross = Number(salaryStructure.fixed_gross) || Number(employee.fixed_gross) || 0;
     const hraApplicable = salaryStructure.hra_applicable !== false && employee.hra_applicable !== false;
+    const isMetro = salaryStructure.is_metro !== undefined
+      ? Boolean(salaryStructure.is_metro)
+      : Boolean(employee.office?.is_metro ?? isMetroLocation(employee.office?.city || employee.location));
     const specialAllowance = Number(salaryStructure.special_allowance) || 0;
     const conveyance = Number(salaryStructure.conveyance) || 0;
     const medicalAllowance = Number(salaryStructure.medical_allowance) || 0;
@@ -109,20 +107,29 @@ class OfferLetterService {
       conveyance,
       medicalAllowance,
       specialAllowance,
-      performanceAllowance
+      performanceAllowance,
+      {
+        basicPct: Number(salaryStructure.basic_pct || activeRule.basic_pct || 0.50),
+        hraPct: salaryStructure.hra_pct != null ? Number(salaryStructure.hra_pct) : (isMetro ? activeRule.hra_metro_pct : activeRule.hra_non_metro_pct),
+        isMetro,
+        storedBasic: salaryStructure.basic_salary,
+        storedHra: salaryStructure.hra,
+      }
     );
-    const effectiveWorkDays = salaryStructure.effective_work_days || 26;
+    const effectiveWorkDays = salaryStructure.effective_work_days || activeRule.default_work_days || 26;
 
     const { ctc, pfEmployer, esiEmployer } = this._calculateCTC(
       gross, basic,
       salaryStructure.pf_applicable !== false,
-      salaryStructure.pf_ceiling || false,
+      salaryStructure.pf_ceiling ?? activeRule.pf_enforce_ceiling_default,
       salaryStructure.esic_applicable || false,
       {
         pfContributionMode: salaryStructure.pf_contribution_mode || employee.pf_contribution_mode || 'shared',
         esicContributionMode: salaryStructure.esic_contribution_mode || employee.esic_contribution_mode || 'shared',
-        pfEmployerRate: Number(salaryStructure.pf_employer_rate ?? 0.12),
-        esicEmployerRate: Number(salaryStructure.esic_employer_rate ?? 0.0325),
+        pfEmployerRate: Number(salaryStructure.pf_employer_rate ?? activeRule.pf_employer_rate ?? 0.13),
+        esicEmployerRate: Number(salaryStructure.esic_employer_rate ?? activeRule.esic_employer_rate ?? 0.0325),
+        pfWageLimit: Number(salaryStructure.pf_wage_limit || activeRule.pf_wage_ceiling || 15000),
+        esicWageLimit: Number(salaryStructure.esic_wage_limit || activeRule.esic_wage_ceiling || 21000),
       },
     );
 

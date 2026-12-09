@@ -123,6 +123,8 @@ async function startServer() {
     const safeAlterStatements = [
       "ALTER TABLE `offices` ADD COLUMN `is_metro` TINYINT(1) DEFAULT 0",
       "ALTER TABLE `salary_structures` ADD COLUMN `structure_mode` ENUM('standard', 'manual') DEFAULT 'standard'",
+      "ALTER TABLE `salary_structures` ADD COLUMN `sync_with_global_rules` TINYINT(1) DEFAULT 1",
+      "ALTER TABLE `salary_structures` ADD COLUMN `rule_config_version` INT DEFAULT 1",
       "ALTER TABLE `salary_structures` ADD COLUMN `is_metro` TINYINT(1) DEFAULT 0",
       "ALTER TABLE `salary_structures` ADD COLUMN `change_reason` TEXT NULL",
       "ALTER TABLE `leave_requests` ADD COLUMN `current_level` INT DEFAULT 1",
@@ -157,7 +159,7 @@ async function startServer() {
     }
 
     // Ensure new governance & approval tables are created
-    for (const modelName of ['AttendanceRegularization', 'SalaryChangeRequest', 'ApprovalMatrixConfig', 'ApprovalActionLog']) {
+    for (const modelName of ['AttendanceRegularization', 'SalaryChangeRequest', 'ApprovalMatrixConfig', 'ApprovalActionLog', 'PayrollRuleConfig']) {
       try {
         if (models[modelName]) {
           await models[modelName].sync();
@@ -203,6 +205,8 @@ async function startServer() {
       await seedMinimumWagesAndPt();
       const approvalMatrixService = require('./services/approval_matrix.service');
       await approvalMatrixService.seedDefaultMatrices();
+      const payrollRuleService = require('./services/payroll_rule.service');
+      await payrollRuleService.seedDefaultRuleConfig();
     } catch (mwErr) {
       logger.warn('Minimum Wages / PT / Matrix auto-seed warning:', mwErr.message);
     }

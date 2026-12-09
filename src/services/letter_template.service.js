@@ -232,92 +232,112 @@ class LetterTemplateService {
     let ctc_annual = 0;
 
     if (activeStructure) {
-      ctc_annual = Number(activeStructure.ctc_amount) || 0;
+      const payrollRuleService = require('./payroll_rule.service');
+      ctc_annual = Number(activeStructure.annual_ctc || activeStructure.ctc_amount || 0);
       ctc = Math.round(ctc_annual / 12);
-      gross = Number(activeStructure.gross_amount) || Number(employee.fixed_gross) || 0;
+      gross = Number(activeStructure.fixed_gross || activeStructure.gross_amount || employee.fixed_gross || 0);
       gross_annual = gross * 12;
       basic = Number(activeStructure.basic_salary) || Math.round(gross * 0.50);
       basic_annual = basic * 12;
-      hra = Number(activeStructure.hra) || Math.round(basic * 0.40);
+      const isMetro = activeStructure.is_metro !== undefined ? Boolean(activeStructure.is_metro) : Boolean(employee.office?.is_metro);
+      hra = activeStructure.hra_applicable === false ? 0 : (Number(activeStructure.hra) || Math.round(basic * (isMetro ? 0.50 : 0.40)));
       hra_annual = hra * 12;
-      special = Number(activeStructure.special_allowance) || (gross - basic - hra);
+      special = Number(activeStructure.special_allowance || 0) + Number(activeStructure.other_allowance || 0);
       special_annual = special * 12;
-      pfEmployer = Number(activeStructure.employer_pf) || 0;
+
+      const liveCalc = await payrollRuleService.calculateWithGlobalRules({
+        basis: activeStructure.calculation_basis || 'CTC',
+        amount: activeStructure.calculation_basis === 'CTC' && ctc_annual > 0 ? ctc_annual : gross,
+        isMonthly: !(activeStructure.calculation_basis === 'CTC' && ctc_annual > 0),
+        state: activeStructure.state || employee.office?.state || 'MP',
+        wagesCategory: activeStructure.wages_category || 'Skilled',
+        isMetro,
+        hraApplicable: activeStructure.hra_applicable !== false,
+        pfApplicable: Boolean(activeStructure.pf_applicable),
+        esicApplicable: Boolean(activeStructure.esic_applicable),
+        bonusApplicable: Boolean(activeStructure.bonus_applicable),
+        gratuityApplicable: activeStructure.gratuity_applicable !== false,
+        ptApplicable: activeStructure.pt_applicable !== false,
+        gender: employee.gender || 'All',
+      });
+      if (!ctc) { ctc = liveCalc.monthly.ctc; ctc_annual = liveCalc.annual.ctc; }
+      pfEmployer = Number(activeStructure.employer_pf) || liveCalc.monthly.employerPf;
       pf_annual = pfEmployer * 12;
-      pfEmployee = Number(activeStructure.employee_pf) || 0;
+      pfEmployee = Number(activeStructure.employee_pf) || liveCalc.monthly.employeePf;
       pf_emp_annual = pfEmployee * 12;
-      esiEmployer = Number(activeStructure.employer_esic) || 0;
+      esiEmployer = Number(activeStructure.employer_esic) || liveCalc.monthly.employerEsic;
       esi_annual = esiEmployer * 12;
-      esiEmployee = Number(activeStructure.employee_esic) || 0;
+      esiEmployee = Number(activeStructure.employee_esic) || liveCalc.monthly.employeeEsic;
       esi_emp_annual = esiEmployee * 12;
-      gratuity = Number(activeStructure.gratuity_amount) || 0;
-      gratuity_annual = gratuity * 12;
-      statutoryBonus = Number(activeStructure.statutory_bonus) || 0;
-      statutory_bonus_annual = statutoryBonus * 12;
-      exgratiaBonus = Number(activeStructure.exgratia_bonus) || 0;
-      exgratia_bonus_annual = exgratiaBonus * 12;
+      gratuity = Math.round(Number(activeStructure.gratuity_amount || liveCalc.annual.gratuity) / 12);
+      gratuity_annual = Number(activeStructure.gratuity_amount || liveCalc.annual.gratuity);
+      statutory_bonus_annual = Number(activeStructure.statutory_bonus || liveCalc.annual.statutoryBonus);
+      statutoryBonus = Math.round(statutory_bonus_annual / 12);
+      exgratia_bonus_annual = Number(activeStructure.exgratia_bonus || liveCalc.annual.exgratiaBonus);
+      exgratiaBonus = Math.round(exgratia_bonus_annual / 12);
       totalBonus = statutoryBonus + exgratiaBonus;
       total_bonus_annual = statutory_bonus_annual + exgratia_bonus_annual;
-      professionalTax = Number(activeStructure.pt_amount) || 0;
+      professionalTax = Number(activeStructure.pt_amount ?? liveCalc.monthly.pt);
       pt_annual = professionalTax * 12;
       totalDeductions = pfEmployee + esiEmployee + professionalTax;
       deductions_annual = totalDeductions * 12;
-      netTakeHome = Number(activeStructure.net_take_home) || (gross - totalDeductions);
+      netTakeHome = Number(activeStructure.net_take_home) || Math.max(0, gross - totalDeductions);
       net_annual = netTakeHome * 12;
     } else {
-      // Dynamic calculation engine for candidates or employees without structure
+      // Dynamic Single-Source calculation engine for candidates or employees without structure
+      const payrollRuleService = require('./payroll_rule.service');
       const basis = candidateData?.calculation_basis || (candidateData?.ctc_amount ? 'CTC' : 'Gross');
       const inputAmount = basis === 'CTC'
         ? Number(candidateData?.ctc_amount || (Number(employee.fixed_gross) * 12) || 0)
         : Number(candidateData?.fixed_gross || employee.fixed_gross || 0);
 
-      const calc = calculateSalaryStructure({
+      const calc = await payrollRuleService.calculateWithGlobalRules({
         basis,
         amount: inputAmount,
         isMonthly: basis !== 'CTC',
         state: candidateData?.state || employee.office?.state || 'MP',
         wagesCategory: candidateData?.wages_category || 'Skilled',
-        basicPct: 0.50,
-        hraPct: 0.40,
+        isMetro: candidateData?.is_metro ?? employee.office?.is_metro,
+        hraApplicable: candidateData?.hra_applicable !== false && employee.hra_applicable !== false,
         pfApplicable: employee.pf_applicable !== false,
         esicApplicable: employee.esic_applicable !== false,
-        bonusApplicable: true,
-        gratuityApplicable: true,
         ptApplicable: employee.pt_applicable !== false,
+        gender: candidateData?.gender || employee.gender || 'All',
+        applyBrackets: true,
       });
 
-      ctc = calc.monthlyCTC;
-      ctc_annual = calc.annualCTC;
-      gross = calc.monthlyGross;
-      gross_annual = calc.annualGross;
-      basic = calc.monthlyBasic;
-      basic_annual = calc.annualBasic;
-      hra = calc.monthlyHra;
-      hra_annual = calc.annualHra;
-      special = calc.monthlySpecialAllowance;
-      special_annual = calc.annualSpecialAllowance;
-      pfEmployer = calc.monthlyEmployerPF;
-      pf_annual = calc.annualEmployerPF;
-      pfEmployee = calc.monthlyEmployeePF;
-      pf_emp_annual = calc.annualEmployeePF;
-      esiEmployer = calc.monthlyEmployerESIC;
-      esi_annual = calc.annualEmployerESIC;
-      esiEmployee = calc.monthlyEmployeeESIC;
-      esi_emp_annual = calc.annualEmployeeESIC;
-      gratuity = calc.monthlyGratuity;
-      gratuity_annual = calc.annualGratuity;
-      statutoryBonus = calc.monthlyStatutoryBonus;
-      statutory_bonus_annual = calc.annualStatutoryBonus;
-      exgratiaBonus = calc.monthlyExgratiaBonus;
-      exgratia_bonus_annual = calc.annualExgratiaBonus;
-      totalBonus = calc.monthlyTotalBonus;
-      total_bonus_annual = calc.annualTotalBonus;
-      professionalTax = calc.monthlyPT;
-      pt_annual = calc.annualPT;
-      netTakeHome = calc.monthlyNetTakeHome;
-      net_annual = calc.annualNetTakeHome;
-      totalDeductions = calc.totalMonthlyDeductions;
-      deductions_annual = calc.totalAnnualDeductions;
+      ctc = calc.monthly.ctc;
+      ctc_annual = calc.annual.ctc;
+      gross = calc.monthly.gross;
+      gross_annual = calc.annual.gross;
+      basic = calc.monthly.basic;
+      basic_annual = calc.annual.basic;
+      hra = calc.monthly.hra;
+      hra_annual = calc.annual.hra;
+      special = calc.monthly.specialAllowance;
+      special_annual = calc.annual.specialAllowance;
+      pfEmployer = calc.monthly.employerPf;
+      pf_annual = calc.annual.employerPf;
+      pfEmployee = calc.monthly.employeePf;
+      pf_emp_annual = calc.annual.employeePf;
+      esiEmployer = calc.monthly.employerEsic;
+      esi_annual = calc.annual.employerEsic;
+      esiEmployee = calc.monthly.employeeEsic;
+      esi_emp_annual = calc.annual.employeeEsic;
+      gratuity = calc.monthly.gratuity;
+      gratuity_annual = calc.annual.gratuity;
+      statutoryBonus = calc.monthly.statutoryBonus;
+      statutory_bonus_annual = calc.annual.statutoryBonus;
+      exgratiaBonus = calc.monthly.exgratiaBonus;
+      exgratia_bonus_annual = calc.annual.exgratiaBonus;
+      totalBonus = statutoryBonus + exgratiaBonus;
+      total_bonus_annual = statutory_bonus_annual + exgratia_bonus_annual;
+      professionalTax = calc.monthly.pt;
+      pt_annual = calc.annual.pt;
+      netTakeHome = calc.monthly.netTakeHome;
+      net_annual = calc.annual.netTakeHome;
+      totalDeductions = calc.monthly.totalDeductions;
+      deductions_annual = calc.annual.totalDeductions;
     }
 
     // Form 16 / Tax & Statutory calculations

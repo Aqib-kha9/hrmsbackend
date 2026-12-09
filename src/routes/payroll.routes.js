@@ -23,6 +23,13 @@ router.use(authenticate);
 
 // ── CTC Structure Calculator & Wage Code Master Engine ──
 router.post('/calculate-ctc', (req, res, next) => salaryStructureController.calculateCTC(req, res, next));
+router.post('/engine/preview', (req, res, next) => salaryStructureController.calculateCTC(req, res, next));
+router.get('/rules/active', (req, res, next) => salaryStructureController.getActiveGlobalRules(req, res, next));
+router.get('/rules/proposals', requirePermission('payroll:read'), (req, res, next) => salaryStructureController.getGlobalRuleProposals(req, res, next));
+router.post('/rules/simulate', requireAnyPermission('payroll:update', 'payroll:approve_salary_change'), (req, res, next) => salaryStructureController.simulateGlobalRuleImpact(req, res, next));
+router.post('/rules/proposals', requireAnyPermission('payroll:update', 'payroll:manage_salary_request', 'payroll:approve_salary_change'), (req, res, next) => salaryStructureController.submitGlobalRuleProposal(req, res, next));
+router.post('/rules/proposals/:id/approve', requireAnyPermission('payroll:approve_salary_change', 'payroll:approve'), (req, res, next) => salaryStructureController.approveGlobalRuleProposal(req, res, next));
+router.post('/rules/proposals/:id/reject', requireAnyPermission('payroll:approve_salary_change', 'payroll:approve'), (req, res, next) => salaryStructureController.rejectGlobalRuleProposal(req, res, next));
 router.get('/minimum-wages', (req, res, next) => salaryStructureController.getMinimumWages(req, res, next));
 router.post('/minimum-wages', requirePermission('payroll:update'), (req, res, next) => salaryStructureController.updateMinimumWage(req, res, next));
 router.get('/pt-slabs', (req, res, next) => salaryStructureController.getPTSlabs(req, res, next));

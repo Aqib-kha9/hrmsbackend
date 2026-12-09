@@ -295,7 +295,7 @@ class EmployeeController {
         order: [['id', 'ASC']],
         include: [
           { model: Company, as: 'company', attributes: ['id', 'name', 'code', 'email', 'phone', 'city', 'state'], required: false },
-          { model: Office, as: 'office', attributes: ['id', 'name', 'code', 'city', 'state', 'address'], required: false },
+          { model: Office, as: 'office', attributes: ['id', 'name', 'code', 'city', 'state', 'is_metro', 'address'], required: false },
           { model: Role, as: 'roleDetails', attributes: ['id', 'name'], required: false },
           { model: SalaryStructure, as: 'salaryStructures', required: false },
         ],
@@ -324,6 +324,9 @@ class EmployeeController {
         if (inv.phone) invMap[inv.phone.trim()] = inv;
       });
 
+      const payrollRuleService = require('../services/payroll_rule.service');
+      const activeRule = await payrollRuleService.getActiveRuleConfig();
+
       // Sheet 1: Employee Onboarding Master (Complete Profile, KYC & Statutory Details)
       const empRows = employees.map((emp, index) => {
         const sortedStructs = Array.isArray(emp.salaryStructures)
@@ -336,10 +339,22 @@ class EmployeeController {
         const docsList = Object.keys(docs).filter(k => !!docs[k]).join(', ') || (emp.profile_image ? 'Photo' : (matchedInv.submitted_data ? 'Submitted via Onboarding Portal' : 'None'));
 
         const fixedGross = Number(emp.fixed_gross) || Number(struct.fixed_gross) || Number(sub.fixed_gross) || Number(matchedInv.fixed_gross) || 0;
-        const basicSalary = Number(struct.basic_salary) || Number(emp.basic_salary) || Math.round(fixedGross * 0.50);
-        const hra = Number(struct.hra) || Math.round(basicSalary * 0.40);
+        const isMetro = struct.is_metro !== undefined ? Boolean(struct.is_metro) : Boolean(emp.office?.is_metro);
+        const basicSalary = Number(struct.basic_salary) || Number(emp.basic_salary) || Math.round(fixedGross * activeRule.basic_pct);
+        const hra = struct.hra_applicable === false ? 0 : (Number(struct.hra) || Math.round(basicSalary * (isMetro ? activeRule.hra_metro_pct : activeRule.hra_non_metro_pct)));
         const specialAllowance = Number(struct.special_allowance) || Math.max(0, fixedGross - basicSalary - hra);
         const annualCtc = Number(struct.annual_ctc) || Number(emp.annual_ctc) || (fixedGross * 12);
+        const pfApp = struct.pf_applicable !== undefined ? Boolean(struct.pf_applicable) : (emp.pf_applicable !== false);
+        const esicApp = struct.esic_applicable !== undefined ? Boolean(struct.esic_applicable) : Boolean(emp.esic_applicable);
+        const pfCap = struct.pf_ceiling ?? emp.pf_ceiling ?? activeRule.pf_enforce_ceiling_default;
+        const pfBase = pfCap ? Math.min(basicSalary, activeRule.pf_wage_ceiling) : basicSalary;
+        const erPf = pfApp ? Math.round(pfBase * Number(struct.pf_employer_rate ?? activeRule.pf_employer_rate)) : 0;
+        const eePf = pfApp ? Math.round(pfBase * Number(struct.pf_employee_rate ?? activeRule.pf_employee_rate)) : 0;
+        const erEsic = esicApp && fixedGross <= activeRule.esic_wage_ceiling ? Math.ceil(fixedGross * Number(struct.esic_employer_rate ?? activeRule.esic_employer_rate)) : 0;
+        const eeEsic = esicApp && fixedGross <= activeRule.esic_wage_ceiling ? Math.ceil(fixedGross * Number(struct.esic_employee_rate ?? activeRule.esic_employee_rate)) : 0;
+        const gratuityMo = Math.round(basicSalary * activeRule.gratuity_rate);
+        const bonusMo = struct.bonus_applicable ? Math.round((Number(struct.statutory_bonus || struct.exgratia_bonus) || (basicSalary * 12 * activeRule.bonus_rate)) / 12) : 0;
+        const ptMo = struct.pt_applicable === false ? 0 : (Number(struct.pt_amount) || 0);
 
         return {
           'Sr No': index + 1,
@@ -385,14 +400,14 @@ class EmployeeController {
           'Basic Salary Monthly (₹)': basicSalary,
           'HRA Monthly (₹)': hra,
           'Special Allowance Monthly (₹)': specialAllowance,
-          'Employer PF (13%) Monthly (₹)': Number(struct.employer_pf) || Math.round(basicSalary * 0.13),
-          'Employer ESIC (3.25%) Monthly (₹)': Number(struct.employer_esic) || (fixedGross <= 21000 ? Math.round(fixedGross * 0.0325) : 0),
-          'Gratuity Monthly (₹)': Number(struct.gratuity_amount) || Math.round(basicSalary * 0.0481),
-          'Statutory Bonus Monthly (₹)': Number(struct.statutory_bonus) || Math.round(basicSalary * 0.0833),
-          'Employee PF (12%) Monthly (₹)': Number(struct.employee_pf) || Math.round(basicSalary * 0.12),
-          'Employee ESIC (0.75%) Monthly (₹)': Number(struct.employee_esic) || (fixedGross <= 21000 ? Math.round(fixedGross * 0.0075) : 0),
-          'Professional Tax (₹)': struct.pt_applicable === false ? 0 : (Number(struct.pt_amount) || 0),
-          'Net Take Home Monthly (₹)': Number(struct.net_take_home) || (fixedGross - (Number(struct.employee_pf) || Math.round(basicSalary * 0.12)) - (fixedGross <= 21000 ? Math.round(fixedGross * 0.0075) : 0) - (struct.pt_applicable === false ? 0 : (Number(struct.pt_amount) || 0))),
+          'Employer PF Monthly (₹)': erPf,
+          'Employer ESIC Monthly (₹)': erEsic,
+          'Gratuity Monthly (₹)': gratuityMo,
+          'Statutory Bonus Monthly (₹)': bonusMo,
+          'Employee PF Monthly (₹)': eePf,
+          'Employee ESIC Monthly (₹)': eeEsic,
+          'Professional Tax (₹)': ptMo,
+          'Net Take Home Monthly (₹)': Number(struct.net_take_home) || Math.max(0, fixedGross - eePf - eeEsic - ptMo),
           'Shift Timing': `${emp.shift_start_time || '09:30'} - ${emp.shift_end_time || '18:30'}`,
           'Documents On File': docsList,
           'Self-Onboarding Form Status': matchedInv.status ? matchedInv.status.toUpperCase() : (emp.aadhaar_number ? 'VERIFIED' : 'PENDING_SUBMISSION'),
@@ -445,18 +460,23 @@ class EmployeeController {
         const matchedInv = invMap[emp.email?.trim().toLowerCase()] || invMap[emp.phone?.trim()] || {};
         const sub = (matchedInv.submitted_data && typeof matchedInv.submitted_data === 'object') ? matchedInv.submitted_data : {};
         const gross = Number(emp.fixed_gross) || Number(struct.fixed_gross) || Number(sub.fixed_gross) || 0;
-        const basic = Number(struct.basic_salary) || Number(emp.basic_salary) || Math.round(gross * 0.50);
-        const hra = Number(struct.hra) || Math.round(basic * 0.40);
+        const isMetro = struct.is_metro !== undefined ? Boolean(struct.is_metro) : Boolean(emp.office?.is_metro);
+        const basic = Number(struct.basic_salary) || Number(emp.basic_salary) || Math.round(gross * activeRule.basic_pct);
+        const hra = struct.hra_applicable === false ? 0 : (Number(struct.hra) || Math.round(basic * (isMetro ? activeRule.hra_metro_pct : activeRule.hra_non_metro_pct)));
         const special = Number(struct.special_allowance) || Math.max(0, gross - basic - hra);
         const ctc = Number(struct.annual_ctc) || Number(emp.annual_ctc) || (gross * 12);
-        const erPf = Number(struct.employer_pf) || Math.round(basic * 0.13);
-        const erEsic = Number(struct.employer_esic) || (gross <= 21000 ? Math.round(gross * 0.0325) : 0);
-        const gratuity = Number(struct.gratuity_amount) || Math.round(basic * 0.0481);
-        const bonus = Number(struct.statutory_bonus) || Math.round(basic * 0.0833);
-        const eePf = Number(struct.employee_pf) || Math.round(basic * 0.12);
-        const eeEsic = Number(struct.employee_esic) || (gross <= 21000 ? Math.round(gross * 0.0075) : 0);
+        const pfApp = struct.pf_applicable !== undefined ? Boolean(struct.pf_applicable) : (emp.pf_applicable !== false);
+        const esicApp = struct.esic_applicable !== undefined ? Boolean(struct.esic_applicable) : Boolean(emp.esic_applicable);
+        const pfCap = struct.pf_ceiling ?? emp.pf_ceiling ?? activeRule.pf_enforce_ceiling_default;
+        const pfBase = pfCap ? Math.min(basic, activeRule.pf_wage_ceiling) : basic;
+        const erPf = pfApp ? Math.round(pfBase * Number(struct.pf_employer_rate ?? activeRule.pf_employer_rate)) : 0;
+        const eePf = pfApp ? Math.round(pfBase * Number(struct.pf_employee_rate ?? activeRule.pf_employee_rate)) : 0;
+        const erEsic = esicApp && gross <= activeRule.esic_wage_ceiling ? Math.ceil(gross * Number(struct.esic_employer_rate ?? activeRule.esic_employer_rate)) : 0;
+        const eeEsic = esicApp && gross <= activeRule.esic_wage_ceiling ? Math.ceil(gross * Number(struct.esic_employee_rate ?? activeRule.esic_employee_rate)) : 0;
+        const gratuity = Math.round(basic * activeRule.gratuity_rate);
+        const bonus = struct.bonus_applicable ? Math.round((Number(struct.statutory_bonus || struct.exgratia_bonus) || (basic * 12 * activeRule.bonus_rate)) / 12) : 0;
         const pt = struct.pt_applicable === false ? 0 : (Number(struct.pt_amount) || 0);
-        const netTakeHome = Number(struct.net_take_home) || (gross - eePf - eeEsic - pt);
+        const netTakeHome = Number(struct.net_take_home) || Math.max(0, gross - eePf - eeEsic - pt);
 
         return {
           'Sr No': idx + 1,

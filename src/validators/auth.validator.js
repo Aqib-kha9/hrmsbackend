@@ -56,7 +56,7 @@ const registerSchema = Joi.object({
   // PF & ESIC contribution modes + rates (Phase 8)
   pf_contribution_mode: Joi.string().valid('none', 'employee_only', 'employer_only', 'shared').default('shared'),
   pf_employee_rate: Joi.number().min(0).max(1).default(0.12),
-  pf_employer_rate: Joi.number().min(0).max(1).default(0.12),
+  pf_employer_rate: Joi.number().min(0).max(1).default(0.13),
   esic_applicable: Joi.boolean().default(false),
   esic_contribution_mode: Joi.string().valid('none', 'employee_only', 'employer_only', 'shared').default('shared'),
   esic_employee_rate: Joi.number().min(0).max(1).default(0.0075),
@@ -113,7 +113,7 @@ const salaryStructureSchema = Joi.object({
   // PF & ESIC contribution modes + rates (Phase 8)
   pf_contribution_mode: Joi.string().valid('none', 'employee_only', 'employer_only', 'shared').default('shared'),
   pf_employee_rate: Joi.number().min(0).max(1).default(0.12),
-  pf_employer_rate: Joi.number().min(0).max(1).default(0.12),
+  pf_employer_rate: Joi.number().min(0).max(1).default(0.13),
   esic_applicable: Joi.boolean().default(false),
   esic_contribution_mode: Joi.string().valid('none', 'employee_only', 'employer_only', 'shared').default('shared'),
   esic_employee_rate: Joi.number().min(0).max(1).default(0.0075),

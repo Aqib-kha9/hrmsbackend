@@ -1,9 +1,11 @@
-const { Payslip, SalaryComponent, Employee, SalaryStructure, sequelize } = require('../models');
+const { Payslip, SalaryComponent, Employee, Office, SalaryStructure, sequelize } = require('../models');
 const { AppError } = require('../middleware/error.middleware');
 const { Op } = require('sequelize');
 const logger = require('../utils/logger');
 const { PAGINATION, PT_SLABS, PAYSLIP_STATUS } = require('../utils/constants');
 const { getWeekendDays, getHolidaysInMonth, countWorkingDaysInMonth, countElapsedWorkingDays, getPTSlabs } = require('../utils/payrollHelper');
+const payrollRuleService = require('./payroll_rule.service');
+const { calculateProfessionalTax, isMetroLocation } = require('../utils/salaryCalculatorEngine');
 
 // ── Salary calculation helpers (50% basic formula & component breakup, Req 2.4) ──
 
@@ -20,7 +22,11 @@ const { getWeekendDays, getHolidaysInMonth, countWorkingDaysInMonth, countElapse
  * @param {object} opts         - Optional allowance & applicability overrides (Req 2.4)
  */
 function calcBreakdown(fixedGross, workingDays = 26, absentDays = 0, elapsedDays = null, {
+  basicPct = 0.50,
+  hraPct = 0.40,
   hraApplicable = true,
+  storedBasic = null,
+  storedHra = null,
   conveyance = 0,
   medicalAllowance = 0,
   specialAllowance = 0,
@@ -32,9 +38,8 @@ function calcBreakdown(fixedGross, workingDays = 26, absentDays = 0, elapsedDays
   const effectiveDays = elapsedDays != null ? Math.min(elapsedDays, D) : D;
   const payableDays = Math.max(0, effectiveDays - (absentDays || 0));
 
-  // 50% Basic Salary (Req 2.4)
-  const fixedBasic = Math.round(fixedGross * 0.50);
-  const fixedHra = hraApplicable !== false ? Math.round(fixedBasic * 0.40) : 0;
+  const fixedBasic = storedBasic != null && Number(storedBasic) > 0 ? Number(storedBasic) : Math.round(fixedGross * basicPct);
+  const fixedHra = hraApplicable === false ? 0 : (storedHra != null && Number(storedHra) >= 0 ? Number(storedHra) : Math.round(fixedBasic * hraPct));
   const fixedConv = Number(conveyance) || 0;
   const fixedMed = Number(medicalAllowance) || 0;
   const fixedSpec = Number(specialAllowance) || 0;
@@ -237,7 +242,13 @@ class PayrollService {
       whereClause.id = { [Op.in]: employeeIds };
     }
 
-    const employees = await Employee.findAll({ where: whereClause });
+    const [employees, activeRule] = await Promise.all([
+      Employee.findAll({
+        where: whereClause,
+        include: [{ model: Office, as: 'office', attributes: ['id', 'state', 'city', 'is_metro'], required: false }],
+      }),
+      payrollRuleService.getActiveRuleConfig(),
+    ]);
 
     if (employees.length === 0) {
       logger.info('No active employees found for payslip generation');
@@ -287,20 +298,23 @@ class PayrollService {
 
       const str = structureMap[emp.id];
 
-      // Determine salary config — prefer SalaryStructure, fallback to Employee fields
+      // Determine salary config — prefer SalaryStructure, fallback to active global rule + Employee fields
       const fixedGross = Number(str?.fixed_gross || emp.fixed_gross) || 0;
+      const empState = str?.state || emp.office?.state || emp.office?.city || emp.location || 'MP';
+      const isMetro = str?.is_metro !== undefined ? Boolean(str.is_metro) : Boolean(emp.office?.is_metro ?? isMetroLocation(empState));
       const pfApplicable = str ? str.pf_applicable : (emp.pf_applicable || false);
-      const pfCeiling = str ? str.pf_ceiling : (emp.pf_ceiling || false);
+      const pfCeiling = str ? str.pf_ceiling : (emp.pf_ceiling ?? activeRule.pf_enforce_ceiling_default);
+      const pfWageLimit = Number(str?.pf_wage_limit || activeRule.pf_wage_ceiling || 15000);
       const esicApplicable = str ? str.esic_applicable : (emp.esic_applicable || false);
       const ptApplicable = str ? (str.pt_applicable !== false) : true;
 
-      // ── Contribution modes & rates (Phase 8) ──
+      // ── Contribution modes & rates (Phase 8 + Global Rule Hub) ──
       const pfContributionMode = str?.pf_contribution_mode || emp.pf_contribution_mode || 'shared';
       const esicContributionMode = str?.esic_contribution_mode || emp.esic_contribution_mode || 'shared';
-      const pfEmployeeRate = Number(str?.pf_employee_rate ?? 0.12);
-      const pfEmployerRate = Number(str?.pf_employer_rate ?? 0.12);
-      const esicEmployeeRate = Number(str?.esic_employee_rate ?? 0.0075);
-      const esicEmployerRate = Number(str?.esic_employer_rate ?? 0.0325);
+      const pfEmployeeRate = Number(str?.pf_employee_rate ?? activeRule.pf_employee_rate ?? 0.12);
+      const pfEmployerRate = Number(str?.pf_employer_rate ?? activeRule.pf_employer_rate ?? 0.13);
+      const esicEmployeeRate = Number(str?.esic_employee_rate ?? activeRule.esic_employee_rate ?? 0.0075);
+      const esicEmployerRate = Number(str?.esic_employer_rate ?? activeRule.esic_employer_rate ?? 0.0325);
 
       // Working days — dynamically computed from weekend policy + holidays
       const workingDays = dynamicWorkingDays;
@@ -326,9 +340,13 @@ class PayrollService {
         }
       }
 
-      // ── 50% formula breakdown & allowance components (Req 2.4) ──
+      // ── Unified breakdown & allowance components ──
       const breakdown = calcBreakdown(fixedGross, workingDays, absentDays, empElapsedWorkingDays, {
+        basicPct: Number(str?.basic_pct || activeRule.basic_pct || 0.50),
+        hraPct: str?.hra_pct != null ? Number(str.hra_pct) : (isMetro ? activeRule.hra_metro_pct : activeRule.hra_non_metro_pct),
         hraApplicable: str ? str.hra_applicable : (emp.hra_applicable !== false),
+        storedBasic: str?.basic_salary,
+        storedHra: str?.hra,
         conveyance: str?.conveyance || 0,
         medicalAllowance: str?.medical_allowance || 0,
         specialAllowance: str?.special_allowance || 0,
@@ -344,7 +362,7 @@ class PayrollService {
       const totalEarnings = proratedGross;
 
       // ── PF base (apply ceiling if enabled) ──
-      const pfBase = pfCeiling ? Math.min(breakdown.basic, 15000) : breakdown.basic;
+      const pfBase = pfCeiling ? Math.min(breakdown.basic, pfWageLimit) : breakdown.basic;
 
       // ── Statutory deductions (Phase 8: contribution modes) ──
       const { pfEmployee, pfEmployer, esiEmployee, esiEmployer } =
@@ -357,8 +375,8 @@ class PayrollService {
           esicEmployerRate,
         });
 
-      // ── PT (slab lookup) ──
-      const professionalTax = ptApplicable ? calcPT(proratedGross, ptSlabs) : 0;
+      // ── PT (State + Gender DB slab lookup) ──
+      const professionalTax = ptApplicable ? calculateProfessionalTax(proratedGross, empState, emp.gender || 'All', ptSlabs) : 0;
 
       // ── Loan EMI Deductions ──
       const { Loan, LoanPayment } = require('../models');

@@ -37,6 +37,7 @@ const ProfessionalTaxSlab = require('./professional_tax_slab.model');
 const SalaryChangeRequest = require('./salary_change_request.model');
 const ApprovalMatrixConfig = require('./approval_matrix_config.model');
 const ApprovalActionLog = require('./approval_action_log.model');
+const PayrollRuleConfig = require('./payroll_rule_config.model');
 
 // ── Define Associations ──
 
@@ -192,6 +193,11 @@ SalaryChangeRequest.belongsTo(Employee, { foreignKey: 'approved_by', as: 'approv
 // ApprovalActionLog Associations
 ApprovalActionLog.belongsTo(Employee, { foreignKey: 'approver_id', as: 'approver' });
 
+// PayrollRuleConfig Associations
+PayrollRuleConfig.belongsTo(Employee, { foreignKey: 'created_by', as: 'creator' });
+PayrollRuleConfig.belongsTo(Employee, { foreignKey: 'approved_by', as: 'approver' });
+PayrollRuleConfig.belongsTo(Employee, { foreignKey: 'rejected_by', as: 'rejecter' });
+
 // AttendanceRegularization Associations
 Employee.hasMany(AttendanceRegularization, { foreignKey: 'employee_id', as: 'regularizationRequests' });
 AttendanceRegularization.belongsTo(Employee, { foreignKey: 'employee_id', as: 'employee' });
@@ -239,4 +245,5 @@ module.exports = {
   SalaryChangeRequest,
   ApprovalMatrixConfig,
   ApprovalActionLog,
+  PayrollRuleConfig,
 };
