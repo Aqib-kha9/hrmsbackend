@@ -258,40 +258,52 @@ class AuthService {
     const hashedPassword = await bcrypt.hash(plainPassword, 12);
     const sendOfferLetter = employeeData.send_offer_letter === true; // default false
 
-    // Calculate salary breakup: Basic at 50% of CTC, Optional HRA, Allowances (Req 2.4)
-    const gross = Number(employeeData.fixed_gross) || 0;
-    const basic = Math.round(gross * 0.50);
-    const hraApplicable = employeeData.hra_applicable !== false;
-    const hra = hraApplicable ? Math.round(basic * 0.40) : 0;
-    const specialAllowance = Number(employeeData.special_allowance) || 0;
+    // Calculate salary structure via Single-Source Global Payroll Rule Engine
+    const payrollRuleService = require('./payroll_rule.service');
+    const resolvedOffice = employeeData.office_id
+      ? await Office.findByPk(employeeData.office_id, { attributes: ['id', 'name', 'city', 'state', 'is_metro'] }).catch(() => null)
+      : null;
+    const empState = employeeData.state || resolvedOffice?.state || resolvedOffice?.city || employeeData.location || 'MP';
+    const wagesCategory = employeeData.wages_category || 'Skilled';
+    const grossInput = Number(employeeData.fixed_gross) || 0;
+    const ctcInput = Number(employeeData.annual_ctc) || 0;
+    const calcBasis = ctcInput > 0 && grossInput <= 0 ? 'CTC' : (employeeData.calculation_basis || 'Gross');
+    const targetAmt = calcBasis === 'CTC' ? (ctcInput || grossInput * 12) : grossInput;
+
+    const ruleCalc = await payrollRuleService.calculateWithGlobalRules({
+      basis: calcBasis,
+      amount: targetAmt,
+      isMonthly: calcBasis !== 'CTC',
+      state: empState,
+      wagesCategory,
+      location: employeeData.location || resolvedOffice?.city || resolvedOffice?.name || empState,
+      isMetro: employeeData.is_metro !== undefined ? Boolean(employeeData.is_metro) : resolvedOffice?.is_metro,
+      hraApplicable: employeeData.hra_applicable !== false,
+      otherFixedAllowances: (Number(employeeData.conveyance) || 0) + (Number(employeeData.medical_allowance) || 0) + (Number(employeeData.performance_allowance) || 0),
+      isOtherFixedMonthly: true,
+      pfApplicable: employeeData.pf_applicable !== false,
+      pfCeiling: employeeData.pf_ceiling,
+      employerPfPct: employeeData.pf_employer_rate !== undefined ? Number(employeeData.pf_employer_rate) : undefined,
+      employeePfPct: employeeData.pf_employee_rate !== undefined ? Number(employeeData.pf_employee_rate) : undefined,
+      esicApplicable: Boolean(employeeData.esic_applicable),
+      employerEsicPct: employeeData.esic_employer_rate !== undefined ? Number(employeeData.esic_employer_rate) : undefined,
+      employeeEsicPct: employeeData.esic_employee_rate !== undefined ? Number(employeeData.esic_employee_rate) : undefined,
+      ptApplicable: employeeData.pt_applicable !== false,
+      gender: employeeData.gender || 'All',
+    });
+
+    const activeRule = ruleCalc.ruleMeta.activeConfig;
+    const gross = grossInput > 0 ? grossInput : ruleCalc.monthly.gross;
+    const basic = ruleCalc.monthly.basic;
+    const hraApplicable = ruleCalc.meta.hraApplicable;
+    const hra = ruleCalc.monthly.hra;
+    const specialAllowance = Number(employeeData.special_allowance) || ruleCalc.monthly.specialAllowance || 0;
     const conveyance = Number(employeeData.conveyance) || 0;
     const medicalAllowance = Number(employeeData.medical_allowance) || 0;
     const performanceAllowance = Number(employeeData.performance_allowance) || 0;
     const otherAllowance = Math.max(0, gross - (basic + hra + specialAllowance + conveyance + medicalAllowance + performanceAllowance));
-    const effectiveWorkDays = employeeData.effective_work_days || 26;
-
-    // Monthly & Annual CTC
-    let pfEmployer = 0;
-    if (employeeData.pf_applicable !== false) {
-      const pfBase = employeeData.pf_ceiling ? Math.min(basic, 15000) : basic;
-      const pfMode = employeeData.pf_contribution_mode || 'shared';
-      const pfEmployerRate = Number(employeeData.pf_employer_rate ?? 0.12);
-      if (pfMode === 'shared' || pfMode === 'employer_only') {
-        pfEmployer = Math.round(pfBase * pfEmployerRate);
-      }
-    }
-
-    let esiEmployer = 0;
-    if (employeeData.esic_applicable) {
-      const esiMode = employeeData.esic_contribution_mode || 'shared';
-      const esicEmployerRate = Number(employeeData.esic_employer_rate ?? 0.0325);
-      if (esiMode === 'shared' || esiMode === 'employer_only') {
-        esiEmployer = Math.ceil(gross * esicEmployerRate);
-      }
-    }
-
-    const monthlyCTC = gross + pfEmployer + esiEmployer;
-    const annualCTC = Number(employeeData.annual_ctc) || (monthlyCTC * 12);
+    const effectiveWorkDays = employeeData.effective_work_days || activeRule.default_work_days || 26;
+    const annualCTC = ctcInput > 0 ? ctcInput : ruleCalc.annual.ctc;
 
     // Execute onboarding in a transaction with automatic deadlock retry
     let result;
@@ -327,17 +339,17 @@ class AuthService {
             company_id: employeeData.company_id || null,
             status: 'active',
             is_first_login: true,
-            // Salary denormalized (Req 2.4)
+            // Salary denormalized (Single-Source synced)
             fixed_gross: gross,
             basic_salary: basic,
             performance_allowance: performanceAllowance,
             annual_ctc: annualCTC,
             hra_applicable: hraApplicable,
-            pf_applicable: employeeData.pf_applicable !== false,
-            pf_ceiling: employeeData.pf_ceiling || false,
+            pf_applicable: ruleCalc.meta.pfApplicable,
+            pf_ceiling: employeeData.pf_ceiling !== undefined ? Boolean(employeeData.pf_ceiling) : activeRule.pf_enforce_ceiling_default,
             pf_contribution_mode: employeeData.pf_contribution_mode || 'shared',
             pf_employment_date: cleanStr(employeeData.pf_employment_date),
-            esic_applicable: employeeData.esic_applicable || false,
+            esic_applicable: ruleCalc.meta.esicApplicable,
             esic_contribution_mode: employeeData.esic_contribution_mode || 'shared',
             esic_number: cleanStr(employeeData.esic_number),
             // Bank
@@ -366,9 +378,19 @@ class AuthService {
             half_day_late_minutes: employeeData.half_day_late_minutes ?? 60,
           }, { transaction: t });
 
-          // 2. Create SalaryStructure (source of truth)
+          // 2. Create SalaryStructure (Single Source of Truth)
           const salaryStructure = await SalaryStructure.create({
             employee_id: employee.id,
+            calculation_basis: calcBasis,
+            structure_mode: employeeData.structure_mode === 'manual' ? 'manual' : 'standard',
+            sync_with_global_rules: employeeData.structure_mode !== 'manual',
+            rule_config_version: activeRule.version,
+            state: empState,
+            wages_category: wagesCategory,
+            minimum_wage: ruleCalc.meta.minimumWageMonthly,
+            is_metro: ruleCalc.meta.isMetro,
+            basic_pct: activeRule.basic_pct,
+            hra_pct: ruleCalc.meta.hraPct,
             fixed_gross: gross,
             basic_salary: basic,
             hra: hra,
@@ -379,16 +401,28 @@ class AuthService {
             performance_allowance: performanceAllowance,
             annual_ctc: annualCTC,
             hra_applicable: hraApplicable,
-            pf_applicable: employeeData.pf_applicable !== false,
-            pf_ceiling: employeeData.pf_ceiling || false,
+            pf_applicable: ruleCalc.meta.pfApplicable,
+            pf_ceiling: employeeData.pf_ceiling !== undefined ? Boolean(employeeData.pf_ceiling) : activeRule.pf_enforce_ceiling_default,
+            pf_wage_limit: ruleCalc.meta.pfWageLimit,
             pf_contribution_mode: employeeData.pf_contribution_mode || 'shared',
-            pf_employee_rate: employeeData.pf_employee_rate ?? 0.12,
-            pf_employer_rate: employeeData.pf_employer_rate ?? 0.12,
-            esic_applicable: employeeData.esic_applicable || false,
+            pf_employee_rate: employeeData.pf_employee_rate ?? activeRule.pf_employee_rate,
+            pf_employer_rate: employeeData.pf_employer_rate ?? activeRule.pf_employer_rate,
+            esic_applicable: ruleCalc.meta.esicApplicable,
+            esic_calc_base: activeRule.esic_calc_base_default,
+            esic_wage_limit: activeRule.esic_wage_ceiling,
             esic_contribution_mode: employeeData.esic_contribution_mode || 'shared',
-            esic_employee_rate: employeeData.esic_employee_rate ?? 0.0075,
-            esic_employer_rate: employeeData.esic_employer_rate ?? 0.0325,
-            pt_applicable: employeeData.pt_applicable !== false,
+            esic_employee_rate: employeeData.esic_employee_rate ?? activeRule.esic_employee_rate,
+            esic_employer_rate: employeeData.esic_employer_rate ?? activeRule.esic_employer_rate,
+            gratuity_applicable: ruleCalc.meta.gratuityApplicable,
+            gratuity_pct: activeRule.gratuity_rate,
+            gratuity_amount: ruleCalc.annual.gratuity,
+            bonus_applicable: ruleCalc.meta.bonusApplicable,
+            bonus_pct: activeRule.bonus_rate,
+            statutory_bonus: ruleCalc.annual.statutoryBonus,
+            exgratia_bonus: ruleCalc.annual.exgratiaBonus,
+            pt_applicable: ruleCalc.meta.ptApplicable,
+            pt_amount: ruleCalc.monthly.pt,
+            net_take_home: ruleCalc.monthly.netTakeHome,
             effective_work_days: effectiveWorkDays,
             effective_from: employeeData.date_of_joining || new Date(),
             created_by: issuedBy,

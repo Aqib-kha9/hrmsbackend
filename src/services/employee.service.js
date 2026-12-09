@@ -508,17 +508,25 @@ class EmployeeService {
     });
     if (!employee) throw new AppError('Employee not found', 404);
 
+    const payrollRuleService = require('./payroll_rule.service');
+    const activeRule = await payrollRuleService.getActiveRuleConfig();
+
     const structureMode = salaryData.structure_mode === 'manual' ? 'manual' : 'standard';
+    const syncWithGlobalRules = salaryData.sync_with_global_rules !== undefined
+      ? Boolean(salaryData.sync_with_global_rules)
+      : structureMode !== 'manual';
     const resolvedState = salaryData.state || employee.office?.state || employee.office?.city || employee.location || 'MP';
     const wagesCategory = salaryData.wages_category || 'Skilled';
     const isMetro = salaryData.is_metro !== undefined
       ? Boolean(salaryData.is_metro)
       : Boolean(employee.office?.is_metro ?? isMetroLocation(employee.office?.city || employee.office?.name || employee.location));
     const hraApplicable = salaryData.hra_applicable !== false;
-    const hraPct = !hraApplicable ? 0 : (salaryData.hra_pct != null ? Number(salaryData.hra_pct) : (isMetro ? 0.50 : 0.40));
+    const hraPct = !hraApplicable
+      ? 0
+      : (salaryData.hra_pct != null ? Number(salaryData.hra_pct) : (isMetro ? activeRule.hra_metro_pct : activeRule.hra_non_metro_pct));
 
     let minWage = Number(salaryData.minimum_wage) || 0;
-    if (minWage <= 0) {
+    if (minWage <= 0 && activeRule.enforce_min_wage_floor) {
       const { MinimumWage } = require('../models');
       const mw = await MinimumWage.findOne({ where: { state: resolvedState, wages_category: wagesCategory, is_active: true } });
       minWage = mw ? Number(mw.monthly_wage) : 0;
@@ -526,7 +534,9 @@ class EmployeeService {
 
     const gross = Number(salaryData.fixed_gross) || 0;
     const inputAnnualCtc = Number(salaryData.annual_ctc) || 0;
-    const basicFromCtcFloor = inputAnnualCtc > 0 ? Math.round((inputAnnualCtc / 12) * 0.50) : Math.round(gross * 0.50);
+    const basicFromCtcFloor = inputAnnualCtc > 0
+      ? Math.round((inputAnnualCtc / 12) * activeRule.basic_pct)
+      : Math.round(gross * activeRule.basic_pct);
 
     const basic = structureMode === 'manual' && Number(salaryData.basic_salary) > 0
       ? Number(salaryData.basic_salary)
@@ -548,20 +558,23 @@ class EmployeeService {
     let pfEmployer = 0;
     let pfEmployee = 0;
     if (salaryData.pf_applicable !== false) {
-      const pfBase = salaryData.pf_ceiling ? Math.min(basic, 15000) : basic;
+      const pfCap = salaryData.pf_ceiling ?? activeRule.pf_enforce_ceiling_default;
+      const pfWageCap = Number(salaryData.pf_wage_limit || activeRule.pf_wage_ceiling || 15000);
+      const pfBase = pfCap ? Math.min(basic, pfWageCap) : basic;
       const pfMode = salaryData.pf_contribution_mode || 'shared';
-      const pfEmpRate = Number(salaryData.pf_employee_rate ?? 0.12);
-      const pfErRate = Number(salaryData.pf_employer_rate ?? 0.12);
+      const pfEmpRate = Number(salaryData.pf_employee_rate ?? activeRule.pf_employee_rate ?? 0.12);
+      const pfErRate = Number(salaryData.pf_employer_rate ?? activeRule.pf_employer_rate ?? 0.13);
       if (pfMode === 'shared' || pfMode === 'employer_only') pfEmployer = Math.round(pfBase * pfErRate);
       if (pfMode === 'shared' || pfMode === 'employee_only') pfEmployee = Math.round(pfBase * pfEmpRate);
     }
 
     let esiEmployer = 0;
     let esiEmployee = 0;
-    if (salaryData.esic_applicable) {
+    const esicCap = Number(salaryData.esic_wage_limit ?? activeRule.esic_wage_ceiling ?? 21000);
+    if (salaryData.esic_applicable && gross <= esicCap) {
       const esiMode = salaryData.esic_contribution_mode || 'shared';
-      const esicEmpRate = Number(salaryData.esic_employee_rate ?? 0.0075);
-      const esicErRate = Number(salaryData.esic_employer_rate ?? 0.0325);
+      const esicEmpRate = Number(salaryData.esic_employee_rate ?? activeRule.esic_employee_rate ?? 0.0075);
+      const esicErRate = Number(salaryData.esic_employer_rate ?? activeRule.esic_employer_rate ?? 0.0325);
       if (esiMode === 'shared' || esiMode === 'employer_only') esiEmployer = Math.ceil(gross * esicErRate);
       if (esiMode === 'shared' || esiMode === 'employee_only') esiEmployee = Math.ceil(gross * esicEmpRate);
     }
@@ -622,10 +635,13 @@ class EmployeeService {
       newStructure = await SalaryStructure.create({
         employee_id: employeeId,
         structure_mode: structureMode,
+        sync_with_global_rules: syncWithGlobalRules,
+        rule_config_version: activeRule.version,
         state: resolvedState,
         wages_category: wagesCategory,
         minimum_wage: minWage,
         is_metro: isMetro,
+        basic_pct: activeRule.basic_pct,
         hra_pct: hraPct,
         fixed_gross: gross,
         basic_salary: basic,
@@ -638,18 +654,20 @@ class EmployeeService {
         annual_ctc: annualCTC,
         hra_applicable: hraApplicable,
         pf_applicable: salaryData.pf_applicable !== false,
-        pf_ceiling: salaryData.pf_ceiling || false,
+        pf_ceiling: salaryData.pf_ceiling ?? activeRule.pf_enforce_ceiling_default,
+        pf_wage_limit: Number(salaryData.pf_wage_limit ?? activeRule.pf_wage_ceiling ?? 15000),
         pf_contribution_mode: salaryData.pf_contribution_mode || 'shared',
-        pf_employee_rate: salaryData.pf_employee_rate ?? 0.12,
-        pf_employer_rate: salaryData.pf_employer_rate ?? 0.12,
-        esic_applicable: salaryData.esic_applicable || false,
+        pf_employee_rate: salaryData.pf_employee_rate ?? activeRule.pf_employee_rate ?? 0.12,
+        pf_employer_rate: salaryData.pf_employer_rate ?? activeRule.pf_employer_rate ?? 0.13,
+        esic_applicable: Boolean(salaryData.esic_applicable),
+        esic_wage_limit: esicCap,
         esic_contribution_mode: salaryData.esic_contribution_mode || 'shared',
-        esic_employee_rate: salaryData.esic_employee_rate ?? 0.0075,
-        esic_employer_rate: salaryData.esic_employer_rate ?? 0.0325,
+        esic_employee_rate: salaryData.esic_employee_rate ?? activeRule.esic_employee_rate ?? 0.0075,
+        esic_employer_rate: salaryData.esic_employer_rate ?? activeRule.esic_employer_rate ?? 0.0325,
         pt_applicable: ptApplicable,
         pt_amount: ptMonthly,
         net_take_home: netTakeHome,
-        effective_work_days: salaryData.effective_work_days || 26,
+        effective_work_days: salaryData.effective_work_days || activeRule.default_work_days || 26,
         effective_from: effectiveFrom,
         effective_to: null,
         change_reason: salaryData.change_reason || salaryData.remarks || null,

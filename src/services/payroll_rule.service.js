@@ -11,9 +11,11 @@ const { Op } = require('sequelize');
 const { AppError } = require('../middleware/error.middleware');
 const {
   calculateSalaryStructure,
+  computeSalaryFromCTC,
   isMetroLocation,
   resolveStateAliases,
 } = require('../utils/salaryCalculatorEngine');
+const { SALARY_REVISION_TYPES } = require('../utils/constants');
 const { getPTSlabs } = require('../utils/payrollHelper');
 const logger = require('../utils/logger');
 
@@ -222,9 +224,36 @@ class PayrollRuleService {
           ? Number(inputParams.hraPct)
           : (isMetro ? rule.hra_metro_pct : rule.hra_non_metro_pct));
 
+    // When evaluating conditional brackets on CTC basis, run an initial Gross estimate first
+    // so monthly_gross bracket comparisons reflect Gross (not inflated total CTC).
+    let bracketMetrics = { monthlyCTC: approxMonthly, monthlyGross: approxMonthly };
+    if (inputParams.applyBrackets === true && basis === 'CTC' && amount > 0) {
+      const ctcAnnualInput = isMonthly ? amount * 12 : amount;
+      const prePass = computeSalaryFromCTC(ctcAnnualInput, {
+        minimumWage: rule.enforce_min_wage_floor ? minimumWage : 0,
+        basicPct: inputParams.basicPct !== undefined ? Number(inputParams.basicPct) : rule.basic_pct,
+        isMetro,
+        hraApplicable,
+        hraPct,
+        pfApplicable: inputParams.pfApplicable !== undefined ? Boolean(inputParams.pfApplicable) : rule.pf_enabled_default,
+        pfWageLimit: rule.pf_enforce_ceiling_default ? rule.pf_wage_ceiling : 0,
+        employerPfPct: rule.pf_employer_rate,
+        employeePfPct: rule.pf_employee_rate,
+        esicApplicable: false,
+        gratuityApplicable: rule.gratuity_enabled_default,
+        gratuityPct: rule.gratuity_rate,
+        bonusApplicable: rule.bonus_enabled_default,
+        bonusPct: rule.bonus_rate,
+      });
+      bracketMetrics = {
+        monthlyCTC: approxMonthly,
+        monthlyGross: prePass?.monthly?.gross ?? approxMonthly,
+      };
+    }
+
     // Evaluate conditional CTC bracket rules when auto-evaluating
     const bracketCheck = inputParams.applyBrackets === true
-      ? this.evaluateBrackets(rule, { monthlyCTC: approxMonthly, monthlyGross: approxMonthly })
+      ? this.evaluateBrackets(rule, bracketMetrics)
       : { matchedBracket: null, overrides: {} };
     const brOv = bracketCheck.overrides || {};
 
@@ -324,10 +353,12 @@ class PayrollRuleService {
     let totalMonthlyCtcBefore = 0;
     let totalMonthlyCtcAfter = 0;
     const diffs = [];
+    const seenEmpIds = new Set();
 
     for (const s of activeStructures) {
       const emp = s.employee;
-      if (!emp) continue;
+      if (!emp || seenEmpIds.has(emp.id)) continue;
+      seenEmpIds.add(emp.id);
 
       const isSynced = s.sync_with_global_rules !== false && s.structure_mode !== 'manual';
       const oldMonthlyCtc = Number(s.annual_ctc || 0) > 0
@@ -521,9 +552,15 @@ class PayrollRuleService {
       ]);
 
       let updatedCount = 0;
+      const processedEmpIds = new Set();
       for (const s of syncedStructures) {
         const emp = s.employee;
         if (!emp) continue;
+
+        // Close any stale duplicate active rows for the same employee cleanly
+        await s.update({ effective_to: effectiveDate }, { transaction: t });
+        if (processedEmpIds.has(emp.id)) continue;
+        processedEmpIds.add(emp.id);
 
         const empState = s.state || emp.office?.state || 'MP';
         const isMetro = s.is_metro !== undefined ? Boolean(s.is_metro) : Boolean(emp.office?.is_metro ?? isMetroLocation(empState));
@@ -551,8 +588,6 @@ class PayrollRuleService {
           activeRule,
           { minWages, ptSlabs, skipDbLookup: true }
         );
-
-        await s.update({ effective_to: effectiveDate }, { transaction: t });
 
         await SalaryStructure.create(
           {
@@ -616,9 +651,10 @@ class PayrollRuleService {
           {
             fixed_gross: calc.monthly.gross,
             basic_salary: calc.monthly.basic,
-            hra: calc.monthly.hra,
-            other_allowance: calc.monthly.specialAllowance + calc.monthly.otherFixed,
             annual_ctc: calc.annual.ctc,
+            pf_applicable: calc.meta.pfApplicable,
+            pf_ceiling: activeRule.pf_enforce_ceiling_default,
+            esic_applicable: calc.meta.esicApplicable,
           },
           { transaction: t }
         );
@@ -630,9 +666,9 @@ class PayrollRuleService {
             new_gross: calc.monthly.gross,
             previous_basic: Number(s.basic_salary || 0),
             new_basic: calc.monthly.basic,
-            revision_type: 'CORRECTION',
+            revision_type: SALARY_REVISION_TYPES.CORRECTION || 'correction',
             effective_date: effectiveDate,
-            reason: `Global Policy v${activeRule.version} applied: ${proposal.change_reason}`,
+            remarks: `Global Policy v${activeRule.version} applied: ${proposal.change_reason}`,
             approved_by: approverEmployee?.id || null,
           },
           { transaction: t }
