@@ -123,7 +123,7 @@ const SalaryStructure = sequelize.define('SalaryStructure', {
   },
   pf_wage_limit: {
     type: DataTypes.DECIMAL(12, 2),
-    defaultValue: 25000,
+    defaultValue: 15000,
     comment: 'PF wage ceiling limit in INR/month (0 = no limit)',
   },
   pf_contribution_mode: {
@@ -147,7 +147,7 @@ const SalaryStructure = sequelize.define('SalaryStructure', {
   },
   esic_calc_base: {
     type: DataTypes.ENUM('Basic', 'Gross'),
-    defaultValue: 'Basic',
+    defaultValue: 'Gross',
     comment: 'Whether ESIC is computed on Basic or Gross',
   },
   esic_wage_limit: {
