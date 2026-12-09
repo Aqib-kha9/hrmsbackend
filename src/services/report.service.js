@@ -3,7 +3,8 @@ const { Op } = require('sequelize');
 const logger = require('../utils/logger');
 const { PT_SLABS } = require('../utils/constants');
 const { getWeekendDays, getHolidaysInMonth, countWorkingDaysInMonth, countElapsedWorkingDays, getPTSlabs } = require('../utils/payrollHelper');
-const { calculateProfessionalTax } = require('../utils/salaryCalculatorEngine');
+const { calculateProfessionalTax, isMetroLocation } = require('../utils/salaryCalculatorEngine');
+const payrollRuleService = require('./payroll_rule.service');
 
 /**
  * Report service — production-grade report data aggregator.
@@ -40,14 +41,16 @@ class ReportService {
   // ─────────────────────────────────────────────────────────────────
   // Core calculation (mirrors PayrollLedgerService._calculateRow)
   // ─────────────────────────────────────────────────────────────────
-  _calculateRow(row, workingDays, elapsedWorkingDays, slabs) {
+  _calculateRow(row, workingDays, elapsedWorkingDays, slabs, activeRule = null) {
     const D = workingDays;
     const elapsed = elapsedWorkingDays != null ? Math.min(elapsedWorkingDays, D) : D;
     const payableDays = Math.max(0, elapsed - (row.absent_days || 0));
     const fixedGross = Number(row.fixed_gross) || 0;
     const isMetro = Boolean(row.is_metro || (row.hra_pct != null && Number(row.hra_pct) >= 0.49));
-    const hraPct = Number(row.hra_pct) > 0 ? Number(row.hra_pct) : (isMetro ? 0.50 : 0.40);
-    const fixedBasic = Number(row.basic_salary) > 0 ? Number(row.basic_salary) : Math.round(fixedGross * 0.50);
+    const defaultHraPct = isMetro ? Number(activeRule?.hra_metro_pct ?? 0.50) : Number(activeRule?.hra_non_metro_pct ?? 0.40);
+    const hraPct = Number(row.hra_pct) > 0 ? Number(row.hra_pct) : defaultHraPct;
+    const basicPct = Number(row.basic_pct ?? activeRule?.basic_pct ?? 0.50);
+    const fixedBasic = Number(row.basic_salary) > 0 ? Number(row.basic_salary) : Math.round(fixedGross * basicPct);
     const hraApplicable = row.hra_applicable !== false;
     const fixedHra = !hraApplicable ? 0 : (Number(row.hra) > 0 ? Number(row.hra) : Math.round(fixedBasic * hraPct));
     const fixedOther = Math.max(0, fixedGross - fixedBasic - fixedHra);
@@ -62,21 +65,30 @@ class ReportService {
       + (Number(row.bonus) || 0)
       + (Number(row.incentive) || 0);
 
+    const pfEeRate = Number(row.pf_employee_rate ?? activeRule?.pf_employee_rate ?? 0.12);
+    const pfErRate = Number(row.pf_employer_rate ?? activeRule?.pf_employer_rate ?? 0.13);
+    const pfCapAmt = Number(row.pf_wage_limit || activeRule?.pf_wage_ceiling || 15000);
+    const esicEeRate = Number(row.esic_employee_rate ?? activeRule?.esic_employee_rate ?? 0.0075);
+    const esicErRate = Number(row.esic_employer_rate ?? activeRule?.esic_employer_rate ?? 0.0325);
+    const esicCapAmt = Number(row.esic_wage_limit || activeRule?.esic_wage_ceiling || 21000);
+
     // PF
     let pf = 0;
     let pfEmployer = 0;
     if (row.pf_applicable) {
-      const pfBase = row.pf_ceiling ? Math.min(basic, 15000) : basic;
-      pf = Math.round(pfBase * 0.12);
-      pfEmployer = Math.round(pfBase * 0.12);
+      const pfBase = row.pf_ceiling ? Math.min(basic, pfCapAmt) : basic;
+      const pfMode = String(row.pf_contribution_mode || 'shared').toLowerCase();
+      if (pfMode === 'shared' || pfMode === 'employee_only') pf = Math.round(pfBase * pfEeRate);
+      if (pfMode === 'shared' || pfMode === 'employer_only') pfEmployer = Math.round(pfBase * pfErRate);
     }
 
     // ESI
     let esi = 0;
     let esiEmployer = 0;
-    if (row.esic_applicable) {
-      esi = Math.ceil(totalEarnings * 0.0075);
-      esiEmployer = Math.ceil(totalEarnings * 0.0325);
+    if (row.esic_applicable && fixedGross <= esicCapAmt) {
+      const esicMode = String(row.esic_contribution_mode || 'shared').toLowerCase();
+      if (esicMode === 'shared' || esicMode === 'employee_only') esi = Math.ceil(totalEarnings * esicEeRate);
+      if (esicMode === 'shared' || esicMode === 'employer_only') esiEmployer = Math.ceil(totalEarnings * esicErRate);
     }
 
     // PT (State + Gender aware)
@@ -180,9 +192,12 @@ class ReportService {
   // PAYROLL REPORT — full CTC breakdown
   // ─────────────────────────────────────────────────────────────────
   async getPayrollReport({ month, year, office_id, search } = {}) {
-    const { employees, monthlyMap, entryMap, cycle } = await this._getLedgerData(month, year, office_id, search);
-    const { workingDays, elapsedWorkingDays } = await this._getDynamicDays(month, year);
-    const ptSlabs = await getPTSlabs();
+    const [{ employees, monthlyMap, entryMap, cycle }, { workingDays, elapsedWorkingDays }, ptSlabs, activeRule] = await Promise.all([
+      this._getLedgerData(month, year, office_id, search),
+      this._getDynamicDays(month, year),
+      getPTSlabs(),
+      payrollRuleService.getActiveRuleConfig(),
+    ]);
 
     const rows = employees.map(emp => {
       const monthly = monthlyMap.get(emp.id);
@@ -203,13 +218,21 @@ class ReportService {
         basic_salary: activeStructure?.basic_salary || emp.basic_salary,
         hra: activeStructure?.hra,
         hra_pct: activeStructure?.hra_pct,
-        is_metro: activeStructure?.is_metro ?? emp.office?.is_metro ?? false,
+        is_metro: activeStructure?.is_metro ?? emp.office?.is_metro ?? isMetroLocation(emp.office?.city || emp.office?.name),
         hra_applicable: activeStructure ? activeStructure.hra_applicable : (emp.hra_applicable !== false),
         state: activeStructure?.state || emp.office?.state || emp.office?.city || 'MP',
         gender: emp.gender || 'All',
         pf_applicable: pfApplicable,
         pf_ceiling: pfCeiling,
+        pf_wage_limit: activeStructure?.pf_wage_limit,
+        pf_contribution_mode: activeStructure?.pf_contribution_mode || emp.pf_contribution_mode,
+        pf_employee_rate: activeStructure?.pf_employee_rate,
+        pf_employer_rate: activeStructure?.pf_employer_rate,
         esic_applicable: esicApplicable,
+        esic_wage_limit: activeStructure?.esic_wage_limit,
+        esic_contribution_mode: activeStructure?.esic_contribution_mode || emp.esic_contribution_mode,
+        esic_employee_rate: activeStructure?.esic_employee_rate,
+        esic_employer_rate: activeStructure?.esic_employer_rate,
         pt_applicable: ptApplicable,
         absent_days: absentDays,
         previous_arrears: entry ? entry.previous_arrears : 0,
@@ -217,7 +240,7 @@ class ReportService {
         incentive: entry ? entry.incentive : 0,
         loan_deduction: entry ? entry.loan_deduction : 0,
         other_deduction: entry ? entry.other_deduction : 0,
-      }, workingDays, elapsedWorkingDays, ptSlabs);
+      }, workingDays, elapsedWorkingDays, ptSlabs, activeRule);
 
       return {
         id: emp.id,
@@ -334,9 +357,12 @@ class ReportService {
   // STATUTORY REPORT — PF/ESI/PT liabilities breakdown
   // ─────────────────────────────────────────────────────────────────
   async getStatutoryReport({ month, year, office_id, search } = {}) {
-    const { employees, monthlyMap, entryMap, cycle } = await this._getLedgerData(month, year, office_id, search);
-    const { workingDays, elapsedWorkingDays } = await this._getDynamicDays(month, year);
-    const ptSlabs = await getPTSlabs();
+    const [{ employees, monthlyMap, entryMap, cycle }, { workingDays, elapsedWorkingDays }, ptSlabs, activeRule] = await Promise.all([
+      this._getLedgerData(month, year, office_id, search),
+      this._getDynamicDays(month, year),
+      getPTSlabs(),
+      payrollRuleService.getActiveRuleConfig(),
+    ]);
 
     const rows = employees.map(emp => {
       const monthly = monthlyMap.get(emp.id);
@@ -357,13 +383,21 @@ class ReportService {
         basic_salary: activeStructure?.basic_salary || emp.basic_salary,
         hra: activeStructure?.hra,
         hra_pct: activeStructure?.hra_pct,
-        is_metro: activeStructure?.is_metro ?? emp.office?.is_metro ?? false,
+        is_metro: activeStructure?.is_metro ?? emp.office?.is_metro ?? isMetroLocation(emp.office?.city || emp.office?.name),
         hra_applicable: activeStructure ? activeStructure.hra_applicable : (emp.hra_applicable !== false),
         state: activeStructure?.state || emp.office?.state || emp.office?.city || 'MP',
         gender: emp.gender || 'All',
         pf_applicable: pfApplicable,
         pf_ceiling: pfCeiling,
+        pf_wage_limit: activeStructure?.pf_wage_limit,
+        pf_contribution_mode: activeStructure?.pf_contribution_mode || emp.pf_contribution_mode,
+        pf_employee_rate: activeStructure?.pf_employee_rate,
+        pf_employer_rate: activeStructure?.pf_employer_rate,
         esic_applicable: esicApplicable,
+        esic_wage_limit: activeStructure?.esic_wage_limit,
+        esic_contribution_mode: activeStructure?.esic_contribution_mode || emp.esic_contribution_mode,
+        esic_employee_rate: activeStructure?.esic_employee_rate,
+        esic_employer_rate: activeStructure?.esic_employer_rate,
         pt_applicable: ptApplicable,
         absent_days: absentDays,
         previous_arrears: entry ? entry.previous_arrears : 0,
@@ -371,7 +405,7 @@ class ReportService {
         incentive: entry ? entry.incentive : 0,
         loan_deduction: entry ? entry.loan_deduction : 0,
         other_deduction: entry ? entry.other_deduction : 0,
-      }, workingDays, elapsedWorkingDays, ptSlabs);
+      }, workingDays, elapsedWorkingDays, ptSlabs, activeRule);
 
       return {
         id: emp.id,
@@ -420,9 +454,12 @@ class ReportService {
   // BRANCH REPORT — aggregated by office/location
   // ─────────────────────────────────────────────────────────────────
   async getBranchReport({ month, year } = {}) {
-    const { employees, monthlyMap, entryMap } = await this._getLedgerData(month, year, null, null);
-    const { workingDays, elapsedWorkingDays } = await this._getDynamicDays(month, year);
-    const ptSlabs = await getPTSlabs();
+    const [{ employees, monthlyMap, entryMap }, { workingDays, elapsedWorkingDays }, ptSlabs, activeRule] = await Promise.all([
+      this._getLedgerData(month, year, null, null),
+      this._getDynamicDays(month, year),
+      getPTSlabs(),
+      payrollRuleService.getActiveRuleConfig(),
+    ]);
 
     // Group by location
     const branchMap = new Map();
@@ -462,13 +499,21 @@ class ReportService {
         basic_salary: activeStructure?.basic_salary || emp.basic_salary,
         hra: activeStructure?.hra,
         hra_pct: activeStructure?.hra_pct,
-        is_metro: activeStructure?.is_metro ?? emp.office?.is_metro ?? false,
+        is_metro: activeStructure?.is_metro ?? emp.office?.is_metro ?? isMetroLocation(emp.office?.city || emp.office?.name),
         hra_applicable: activeStructure ? activeStructure.hra_applicable : (emp.hra_applicable !== false),
         state: activeStructure?.state || emp.office?.state || emp.office?.city || 'MP',
         gender: emp.gender || 'All',
         pf_applicable: pfApplicable,
         pf_ceiling: pfCeiling,
+        pf_wage_limit: activeStructure?.pf_wage_limit,
+        pf_contribution_mode: activeStructure?.pf_contribution_mode || emp.pf_contribution_mode,
+        pf_employee_rate: activeStructure?.pf_employee_rate,
+        pf_employer_rate: activeStructure?.pf_employer_rate,
         esic_applicable: esicApplicable,
+        esic_wage_limit: activeStructure?.esic_wage_limit,
+        esic_contribution_mode: activeStructure?.esic_contribution_mode || emp.esic_contribution_mode,
+        esic_employee_rate: activeStructure?.esic_employee_rate,
+        esic_employer_rate: activeStructure?.esic_employer_rate,
         pt_applicable: ptApplicable,
         absent_days: absentDays,
         previous_arrears: entry ? entry.previous_arrears : 0,
@@ -476,10 +521,10 @@ class ReportService {
         incentive: entry ? entry.incentive : 0,
         loan_deduction: entry ? entry.loan_deduction : 0,
         other_deduction: entry ? entry.other_deduction : 0,
-      }, workingDays, elapsedWorkingDays, ptSlabs);
+      }, workingDays, elapsedWorkingDays, ptSlabs, activeRule);
 
       branch.headcount++;
-      branch.totalFixedGross += Number(emp.fixed_gross) || 0;
+      branch.totalFixedGross += fixedGross;
       branch.totalNet += calc.net;
       branch.totalPfEmployer += calc.pfEmployer;
       branch.totalEsiEmployer += calc.esiEmployer;

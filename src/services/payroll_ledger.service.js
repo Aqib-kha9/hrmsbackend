@@ -549,13 +549,26 @@ class PayrollLedgerService {
   // ── API: GET /payroll/ledger/:cycleId — specific cycle rows ──
 
   async getLedgerByCycleId(cycleId, { company_id, company } = {}) {
-    const cycle = await PayrollCycle.findByPk(cycleId, {
-      include: [{
-        model: PayrollEntry,
-        as: 'entries',
-        include: [{ model: Employee, as: 'employee', include: [{ model: Office, as: 'office' }, { model: Company, as: 'company' }] }],
-      }],
-    });
+    const payrollRuleService = require('./payroll_rule.service');
+    const [cycle, ptSlabs, activeRule] = await Promise.all([
+      PayrollCycle.findByPk(cycleId, {
+        include: [{
+          model: PayrollEntry,
+          as: 'entries',
+          include: [{
+            model: Employee,
+            as: 'employee',
+            include: [
+              { model: Office, as: 'office' },
+              { model: Company, as: 'company' },
+              { model: SalaryStructure, as: 'salaryStructures', required: false },
+            ],
+          }],
+        }],
+      }),
+      getPTSlabs(),
+      payrollRuleService.getActiveRuleConfig(),
+    ]);
 
     if (!cycle) {
       throw new AppError('Payroll cycle not found', 404);
@@ -575,14 +588,31 @@ class PayrollLedgerService {
       .filter(entry => entry.employee)
       .map(entry => {
       const emp = entry.employee;
+      const activeStructure = this._getActiveStructure(emp);
+      const resolvedState = activeStructure?.state || emp.office?.state || emp.office?.city || emp.location || 'MP';
+      const resolvedIsMetro = activeStructure?.is_metro ?? emp.office?.is_metro ?? isMetroLocation(emp.office?.city || emp.office?.name || emp.location);
       const calculation = this._calculateRow({
         ...emp.toJSON(),
         ...entry.toJSON(),
-        fixed_gross: emp.fixed_gross,
-        pf_applicable: emp.pf_applicable,
-        pf_ceiling: emp.pf_ceiling,
-        esic_applicable: emp.esic_applicable,
-      }, dynamicDays);
+        fixed_gross: activeStructure?.fixed_gross ?? emp.fixed_gross,
+        basic_salary: activeStructure?.basic_salary ?? emp.basic_salary,
+        hra: activeStructure?.hra,
+        hra_pct: activeStructure?.hra_pct,
+        is_metro: resolvedIsMetro,
+        state: resolvedState,
+        gender: emp.gender || 'All',
+        hra_applicable: activeStructure ? activeStructure.hra_applicable : (emp.hra_applicable !== false),
+        pf_applicable: activeStructure ? activeStructure.pf_applicable : emp.pf_applicable,
+        pf_ceiling: activeStructure ? activeStructure.pf_ceiling : (emp.pf_ceiling ?? activeRule.pf_enforce_ceiling_default),
+        pf_wage_limit: Number(activeStructure?.pf_wage_limit || activeRule.pf_wage_ceiling || 15000),
+        pf_employee_rate: Number(activeStructure?.pf_employee_rate ?? activeRule.pf_employee_rate ?? 0.12),
+        pf_employer_rate: Number(activeStructure?.pf_employer_rate ?? activeRule.pf_employer_rate ?? 0.13),
+        esic_applicable: activeStructure ? activeStructure.esic_applicable : emp.esic_applicable,
+        esic_wage_limit: Number(activeStructure?.esic_wage_limit || activeRule.esic_wage_ceiling || 21000),
+        esic_employee_rate: Number(activeStructure?.esic_employee_rate ?? activeRule.esic_employee_rate ?? 0.0075),
+        esic_employer_rate: Number(activeStructure?.esic_employer_rate ?? activeRule.esic_employer_rate ?? 0.0325),
+        pt_applicable: activeStructure ? activeStructure.pt_applicable !== false : true,
+      }, dynamicDays, ptSlabs, activeRule);
 
       const compId = emp.company_id || emp.company?.id || null;
       const compName = emp.company?.name || emp.company_name || 'Apaar Logistics & Cold Supply Chain Pvt Ltd';
@@ -719,6 +749,12 @@ class PayrollLedgerService {
     const where = {};
     if (year) where.year = year;
 
+    const payrollRuleService = require('./payroll_rule.service');
+    const [ptSlabs, activeRule] = await Promise.all([
+      getPTSlabs(),
+      payrollRuleService.getActiveRuleConfig(),
+    ]);
+
     const { rows, count } = await PayrollCycle.findAndCountAll({
       where,
       include: [{
@@ -727,7 +763,11 @@ class PayrollLedgerService {
         include: [{
           model: Employee,
           as: 'employee',
-          include: [{ model: Office, as: 'office' }, { model: Company, as: 'company' }]
+          include: [
+            { model: Office, as: 'office' },
+            { model: Company, as: 'company' },
+            { model: SalaryStructure, as: 'salaryStructures', required: false },
+          ]
         }],
       }],
       order: [['year', 'DESC'], ['month_index', 'DESC']],
@@ -757,14 +797,31 @@ class PayrollLedgerService {
         const compName = emp.company?.name || emp.company_name || 'Apaar Logistics & Cold Supply Chain Pvt Ltd';
         const compCode = emp.company?.code || (emp.emp_code ? String(emp.emp_code).replace(/[0-9]/g, '') : 'APA');
 
+        const activeStructure = this._getActiveStructure(emp);
+        const resolvedState = activeStructure?.state || emp.office?.state || emp.office?.city || emp.location || 'MP';
+        const resolvedIsMetro = activeStructure?.is_metro ?? emp.office?.is_metro ?? isMetroLocation(emp.office?.city || emp.office?.name || emp.location);
         const calc = this._calculateRow({
           ...emp.toJSON(),
           ...entry.toJSON(),
-          fixed_gross: emp.fixed_gross,
-          pf_applicable: emp.pf_applicable,
-          pf_ceiling: emp.pf_ceiling,
-          esic_applicable: emp.esic_applicable,
-        }, dynamicDays);
+          fixed_gross: activeStructure?.fixed_gross ?? emp.fixed_gross,
+          basic_salary: activeStructure?.basic_salary ?? emp.basic_salary,
+          hra: activeStructure?.hra,
+          hra_pct: activeStructure?.hra_pct,
+          is_metro: resolvedIsMetro,
+          state: resolvedState,
+          gender: emp.gender || 'All',
+          hra_applicable: activeStructure ? activeStructure.hra_applicable : (emp.hra_applicable !== false),
+          pf_applicable: activeStructure ? activeStructure.pf_applicable : emp.pf_applicable,
+          pf_ceiling: activeStructure ? activeStructure.pf_ceiling : (emp.pf_ceiling ?? activeRule.pf_enforce_ceiling_default),
+          pf_wage_limit: Number(activeStructure?.pf_wage_limit || activeRule.pf_wage_ceiling || 15000),
+          pf_employee_rate: Number(activeStructure?.pf_employee_rate ?? activeRule.pf_employee_rate ?? 0.12),
+          pf_employer_rate: Number(activeStructure?.pf_employer_rate ?? activeRule.pf_employer_rate ?? 0.13),
+          esic_applicable: activeStructure ? activeStructure.esic_applicable : emp.esic_applicable,
+          esic_wage_limit: Number(activeStructure?.esic_wage_limit || activeRule.esic_wage_ceiling || 21000),
+          esic_employee_rate: Number(activeStructure?.esic_employee_rate ?? activeRule.esic_employee_rate ?? 0.0075),
+          esic_employer_rate: Number(activeStructure?.esic_employer_rate ?? activeRule.esic_employer_rate ?? 0.0325),
+          pt_applicable: activeStructure ? activeStructure.pt_applicable !== false : true,
+        }, dynamicDays, ptSlabs, activeRule);
 
         // Accumulate company breakdown across all entries in the cycle
         const compKey = compId ? String(compId) : compName;

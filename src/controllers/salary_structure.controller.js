@@ -199,8 +199,12 @@ class SalaryStructureController {
         order: [['name', 'ASC']],
       });
 
-      const ptSlabs = await ProfessionalTaxSlab.findAll({ raw: true });
-      const minWages = await MinimumWage.findAll({ raw: true });
+      const payrollRuleService = require('../services/payroll_rule.service');
+      const [ptSlabs, minWages, activeRule] = await Promise.all([
+        ProfessionalTaxSlab.findAll({ raw: true }),
+        MinimumWage.findAll({ raw: true }),
+        payrollRuleService.getActiveRuleConfig(),
+      ]);
 
       const roster = employees.map((emp) => {
         const struct = this._pickActiveStructure(emp);
@@ -213,9 +217,11 @@ class SalaryStructureController {
         );
         const minWageMonthly = matchedMW ? Number(matchedMW.monthly_wage) : Number(struct?.minimum_wage || 0);
 
-        // Derive live calculation
+        // Derive live calculation synced with Global Rule Hub
         const resolvedIsMetro = Boolean(struct?.is_metro ?? emp.office?.is_metro ?? isMetroLocation(emp.office?.city || emp.office?.name));
-        const resolvedHraPct = struct?.hra_applicable === false ? 0 : (struct?.hra_pct != null ? Number(struct.hra_pct) : (resolvedIsMetro ? 0.50 : 0.40));
+        const resolvedHraPct = struct?.hra_applicable === false ? 0 : (struct?.hra_pct != null ? Number(struct.hra_pct) : (resolvedIsMetro ? activeRule.hra_metro_pct : activeRule.hra_non_metro_pct));
+        const pfCeilingFlag = struct?.pf_ceiling ?? emp.pf_ceiling ?? activeRule.pf_enforce_ceiling_default;
+        const resolvedPfLimit = pfCeilingFlag ? Number(struct?.pf_wage_limit || activeRule.pf_wage_ceiling || 15000) : 0;
         const ctcAnnual = Number(struct?.annual_ctc || 0);
         const calc = calculateSalaryStructure({
           basis: struct?.calculation_basis || 'CTC',
@@ -223,19 +229,25 @@ class SalaryStructureController {
           isMonthly: false,
           state: empState,
           wagesCategory: empCat,
-          minimumWage: minWageMonthly,
-          basicPct: Number(struct?.basic_pct || 0.50),
+          minimumWage: activeRule.enforce_min_wage_floor ? minWageMonthly : 0,
+          basicPct: Number(struct?.basic_pct || activeRule.basic_pct || 0.50),
           isMetro: resolvedIsMetro,
           hraApplicable: struct?.hra_applicable !== false,
           hraPct: resolvedHraPct,
           pfApplicable: Boolean(struct?.pf_applicable),
-          pfWageLimit: Number(struct?.pf_wage_limit || 25000),
+          pfWageLimit: resolvedPfLimit,
+          employerPfPct: Number(struct?.pf_employer_rate ?? activeRule.pf_employer_rate ?? 0.13),
+          employeePfPct: Number(struct?.pf_employee_rate ?? activeRule.pf_employee_rate ?? 0.12),
           esicApplicable: Boolean(struct?.esic_applicable),
-          esicCalcBase: struct?.esic_calc_base || 'Basic',
-          esicWageLimit: Number(struct?.esic_wage_limit || 21000),
-          gratuityApplicable: Boolean(struct?.gratuity_applicable ?? true),
+          esicCalcBase: struct?.esic_calc_base || activeRule.esic_calc_base_default || 'Gross',
+          esicWageLimit: Number(struct?.esic_wage_limit || activeRule.esic_wage_ceiling || 21000),
+          employerEsicPct: Number(struct?.esic_employer_rate ?? activeRule.esic_employer_rate ?? 0.0325),
+          employeeEsicPct: Number(struct?.esic_employee_rate ?? activeRule.esic_employee_rate ?? 0.0075),
+          gratuityApplicable: Boolean(struct?.gratuity_applicable ?? activeRule.gratuity_enabled_default),
+          gratuityPct: Number(struct?.gratuity_pct ?? activeRule.gratuity_rate ?? 0.0481),
           bonusApplicable: Boolean(struct?.bonus_applicable),
-          ptApplicable: Boolean(struct?.pt_applicable ?? true),
+          bonusPct: Number(struct?.bonus_pct ?? activeRule.bonus_rate ?? 0.0833),
+          ptApplicable: Boolean(struct?.pt_applicable ?? activeRule.pt_enabled_default),
           gender: emp.gender || 'All',
           tdsMonthly: Number(struct?.tds_monthly || 0),
           lwfMonthly: Number(struct?.lwf_monthly || 0),
@@ -771,8 +783,12 @@ class SalaryStructureController {
         order: [['name', 'ASC']],
       });
 
-      const ptSlabs = await ProfessionalTaxSlab.findAll({ raw: true });
-      const minWages = await MinimumWage.findAll({ raw: true });
+      const payrollRuleService = require('../services/payroll_rule.service');
+      const [ptSlabs, minWages, activeRule] = await Promise.all([
+        ProfessionalTaxSlab.findAll({ raw: true }),
+        MinimumWage.findAll({ raw: true }),
+        payrollRuleService.getActiveRuleConfig(),
+      ]);
 
       const templatePath = path.join(__dirname, '../../templates/Final_CTC_Structure_Calculator_Exgretia_Horizontal-1=.xlsx');
       let wb;
@@ -857,37 +873,47 @@ class SalaryStructureController {
       employees.forEach((emp, index) => {
         const r = index + 2;
         const struct = this._pickActiveStructure(emp);
+        const empState = struct?.state || emp.office?.state || 'MP';
+        const isMetro = Boolean(struct?.is_metro ?? emp.office?.is_metro ?? isMetroLocation(emp.office?.city || emp.office?.name));
+        const hraApp = struct?.hra_applicable !== false;
+        const rBasicPct = Number(struct?.basic_pct ?? activeRule.basic_pct ?? 0.50);
+        const rHraPct = !hraApp ? 0 : (struct?.hra_pct != null ? Number(struct.hra_pct) : (isMetro ? activeRule.hra_metro_pct : activeRule.hra_non_metro_pct));
         const fixedGross = Number(struct?.fixed_gross || emp.fixed_gross || 0);
-        const fixedBasic = Math.round(fixedGross * 0.50);
-        const fixedHra = Math.round(fixedBasic * 0.40);
+        const fixedBasic = Number(struct?.basic_salary) > 0 ? Number(struct.basic_salary) : Math.round(fixedGross * rBasicPct);
+        const fixedHra = !hraApp ? 0 : (struct?.hra != null ? Number(struct.hra) : Math.round(fixedBasic * rHraPct));
         const fixedOther = Math.max(0, fixedGross - fixedBasic - fixedHra);
-        const daysInMonth = 30;
+        const daysInMonth = Number(struct?.effective_work_days || activeRule.default_work_days || 30);
         const absentDays = 0;
         const payableDays = daysInMonth - absentDays;
 
         const pfApplicable = struct ? Boolean(struct.pf_applicable) : Boolean(emp.pf_applicable);
         const pfCeiling = struct ? Boolean(struct.pf_ceiling) : Boolean(emp.pf_ceiling);
+        const rPfCap = Number(struct?.pf_wage_limit || activeRule.pf_wage_ceiling || 15000);
+        const rPfEe = Number(struct?.pf_employee_rate ?? activeRule.pf_employee_rate ?? 0.12);
+        const rPfEr = Number(struct?.pf_employer_rate ?? activeRule.pf_employer_rate ?? 0.13);
         const esicApplicable = struct ? Boolean(struct.esic_applicable) : Boolean(emp.esic_applicable);
+        const rEsicCap = Number(struct?.esic_wage_limit || activeRule.esic_wage_ceiling || 21000);
+        const rEsicEe = Number(struct?.esic_employee_rate ?? activeRule.esic_employee_rate ?? 0.0075);
+        const rEsicEr = Number(struct?.esic_employer_rate ?? activeRule.esic_employer_rate ?? 0.0325);
+        const rGrat = Number(struct?.gratuity_pct ?? activeRule.gratuity_rate ?? 0.0481);
 
         const basic = Math.round((fixedBasic / daysInMonth) * payableDays);
         const hra = Math.round((fixedHra / daysInMonth) * payableDays);
         const other = Math.round((fixedOther / daysInMonth) * payableDays);
         const grossEarnings = basic + hra + other;
 
-        const pf = pfApplicable ? Math.round(Math.min(basic, pfCeiling ? 15000 : basic) * 0.12) : 0;
-        const esi = esicApplicable && grossEarnings <= 21000 ? Math.ceil(grossEarnings * 0.0075) : 0;
+        const pf = pfApplicable ? Math.round((pfCeiling ? Math.min(basic, rPfCap) : basic) * rPfEe) : 0;
+        const esi = esicApplicable && grossEarnings <= rEsicCap ? Math.ceil(grossEarnings * rEsicEe) : 0;
         let pt = 0;
         if (struct ? struct.pt_applicable !== false : emp.pt_applicable !== false) {
-          if (grossEarnings > 33333) pt = 208;
-          else if (grossEarnings > 25000) pt = 167;
-          else if (grossEarnings > 15000) pt = 125;
+          pt = Math.round(calculateProfessionalTax(grossEarnings, empState, emp.gender || 'All', ptSlabs));
         }
 
         const totalDeductions = pf + esi + pt;
         const net = grossEarnings - totalDeductions;
-        const pfEmployer = pfApplicable ? Math.round(Math.min(basic, pfCeiling ? 15000 : basic) * 0.13) : 0;
-        const esiEmployer = esicApplicable && grossEarnings <= 21000 ? Math.ceil(grossEarnings * 0.0325) : 0;
-        const gratuity = Math.round(basic * 0.0481);
+        const pfEmployer = pfApplicable ? Math.round((pfCeiling ? Math.min(basic, rPfCap) : basic) * rPfEr) : 0;
+        const esiEmployer = esicApplicable && grossEarnings <= rEsicCap ? Math.ceil(grossEarnings * rEsicEr) : 0;
+        const gratuity = Math.round(basic * rGrat);
         const totalEmployerCost = pfEmployer + esiEmployer + gratuity;
         const monthlyCtc = grossEarnings + totalEmployerCost;
         const annualCtc = monthlyCtc * 12;
@@ -899,7 +925,7 @@ class SalaryStructureController {
         wsLedger[`E${r}`] = { t: 's', v: emp.designation || 'Staff' };
         wsLedger[`F${r}`] = { t: 's', v: emp.company?.name || 'BP Marketing' };
         wsLedger[`G${r}`] = { t: 's', v: emp.office?.city || emp.office?.name || 'Indore' };
-        wsLedger[`H${r}`] = { t: 's', v: struct?.state || emp.office?.state || 'MP' };
+        wsLedger[`H${r}`] = { t: 's', v: empState };
         const bankName = emp.bank_name || emp.bankName || '—';
         const bankAccount = emp.bank_account_number || emp.bank_account_no || emp.accountNumber || '—';
         const ifsc = emp.ifsc_code || emp.bank_ifsc || emp.ifscCode || '—';
@@ -914,8 +940,8 @@ class SalaryStructureController {
         wsLedger[`M${r}`] = { t: 'n', v: absentDays };
         wsLedger[`N${r}`] = { t: 'n', f: `L${r}-M${r}`, v: payableDays };
         wsLedger[`O${r}`] = { t: 'n', v: fixedGross };
-        wsLedger[`P${r}`] = { t: 'n', f: `ROUND(O${r}*0.5,0)`, v: fixedBasic };
-        wsLedger[`Q${r}`] = { t: 'n', f: `ROUND(P${r}*0.4,0)`, v: fixedHra };
+        wsLedger[`P${r}`] = { t: 'n', f: `ROUND(O${r}*${rBasicPct},0)`, v: fixedBasic };
+        wsLedger[`Q${r}`] = { t: 'n', f: `ROUND(P${r}*${rHraPct},0)`, v: fixedHra };
         wsLedger[`R${r}`] = { t: 'n', f: `MAX(0,O${r}-P${r}-Q${r})`, v: fixedOther };
         wsLedger[`S${r}`] = { t: 'n', f: `ROUND((P${r}/L${r})*N${r},0)`, v: basic };
         wsLedger[`T${r}`] = { t: 'n', f: `ROUND((Q${r}/L${r})*N${r},0)`, v: hra };
@@ -925,17 +951,17 @@ class SalaryStructureController {
         wsLedger[`X${r}`] = { t: 'n', v: 0 };
         wsLedger[`Y${r}`] = { t: 'n', f: `SUM(S${r}:X${r})`, v: grossEarnings };
         wsLedger[`Z${r}`] = { t: 's', v: pfApplicable ? 'Yes' : 'No' };
-        wsLedger[`AA${r}`] = { t: 'n', f: `IF(Z${r}="Yes",ROUND(MIN(S${r},15000)*0.12,0),0)`, v: pf };
+        wsLedger[`AA${r}`] = { t: 'n', f: `IF(Z${r}="Yes",ROUND(${pfCeiling ? `MIN(S${r},${rPfCap})` : `S${r}`}*${rPfEe},0),0)`, v: pf };
         wsLedger[`AB${r}`] = { t: 's', v: esicApplicable ? 'Yes' : 'No' };
-        wsLedger[`AC${r}`] = { t: 'n', f: `IF(AB${r}="Yes",IF(Y${r}<=21000,ROUND(Y${r}*0.0075,0),0),0)`, v: esi };
+        wsLedger[`AC${r}`] = { t: 'n', f: `IF(AB${r}="Yes",IF(Y${r}<=${rEsicCap},ROUND(Y${r}*${rEsicEe},0),0),0)`, v: esi };
         wsLedger[`AD${r}`] = { t: 'n', v: pt };
         wsLedger[`AE${r}`] = { t: 'n', v: 0 };
         wsLedger[`AF${r}`] = { t: 'n', v: 0 };
         wsLedger[`AG${r}`] = { t: 'n', f: `SUM(AA${r},AC${r},AD${r},AE${r},AF${r})`, v: totalDeductions };
         wsLedger[`AH${r}`] = { t: 'n', f: `Y${r}-AG${r}`, v: net };
-        wsLedger[`AI${r}`] = { t: 'n', f: `IF(Z${r}="Yes",ROUND(MIN(S${r},15000)*0.13,0),0)`, v: pfEmployer };
-        wsLedger[`AJ${r}`] = { t: 'n', f: `IF(AB${r}="Yes",IF(Y${r}<=21000,ROUND(Y${r}*0.0325,0),0),0)`, v: esiEmployer };
-        wsLedger[`AK${r}`] = { t: 'n', f: `ROUND(S${r}*0.0481,0)`, v: gratuity };
+        wsLedger[`AI${r}`] = { t: 'n', f: `IF(Z${r}="Yes",ROUND(${pfCeiling ? `MIN(S${r},${rPfCap})` : `S${r}`}*${rPfEr},0),0)`, v: pfEmployer };
+        wsLedger[`AJ${r}`] = { t: 'n', f: `IF(AB${r}="Yes",IF(Y${r}<=${rEsicCap},ROUND(Y${r}*${rEsicEr},0),0),0)`, v: esiEmployer };
+        wsLedger[`AK${r}`] = { t: 'n', f: `ROUND(S${r}*${rGrat},0)`, v: gratuity };
         wsLedger[`AL${r}`] = { t: 'n', f: `SUM(AI${r}:AK${r})`, v: totalEmployerCost };
         wsLedger[`AM${r}`] = { t: 'n', f: `Y${r}+AL${r}`, v: monthlyCtc };
         wsLedger[`AN${r}`] = { t: 'n', f: `AM${r}*12`, v: annualCtc };
