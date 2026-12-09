@@ -83,10 +83,12 @@ class PayrollLedgerService {
 
     const fixedGross = Number(row.fixed_gross) || 0;
 
-    // Preserve stored SalaryStructure breakup (50% CTC / MinWage / Manual) and Metro HRA (50% vs 40%)
+    // Preserve stored SalaryStructure breakup (or active Global Rule % / Metro HRA)
     const isMetro = Boolean(row.is_metro || (row.hra_pct != null && Number(row.hra_pct) >= 0.49));
-    const hraPct = Number(row.hra_pct) > 0 ? Number(row.hra_pct) : (isMetro ? 0.50 : 0.40);
-    const fixedBasic = Number(row.basic_salary) > 0 ? Number(row.basic_salary) : Math.round(fixedGross * 0.50);
+    const defaultHraPct = isMetro ? Number(activeRule?.hra_metro_pct ?? 0.50) : Number(activeRule?.hra_non_metro_pct ?? 0.40);
+    const hraPct = Number(row.hra_pct) > 0 ? Number(row.hra_pct) : defaultHraPct;
+    const basicPct = Number(row.basic_pct ?? activeRule?.basic_pct ?? 0.50);
+    const fixedBasic = Number(row.basic_salary) > 0 ? Number(row.basic_salary) : Math.round(fixedGross * basicPct);
     const hraApplicable = row.hra_applicable !== false;
     const fixedHra = !hraApplicable ? 0 : (Number(row.hra) > 0 ? Number(row.hra) : Math.round(fixedBasic * hraPct));
     const fixedConv = Number(row.conveyance) || 0;
@@ -1730,11 +1732,16 @@ class PayrollLedgerService {
     }
 
     const { workingDays: dynamicDays } = await this._getDynamicDaysInMonth(cycle.month_index + 1, cycle.year);
-    const slabs = await getPTSlabs();
+    const payrollRuleService = require('./payroll_rule.service');
+    const [slabs, activeRule] = await Promise.all([
+      getPTSlabs(),
+      payrollRuleService.getActiveRuleConfig(),
+    ]);
 
     const row = {
       fixed_gross: structure?.fixed_gross || emp.fixed_gross || 0,
       basic_salary: structure?.basic_salary || emp.basic_salary,
+      basic_pct: structure?.basic_pct,
       hra: structure?.hra,
       hra_pct: structure?.hra_pct,
       is_metro: structure?.is_metro ?? emp.office?.is_metro ?? isMetroLocation(emp.office?.city || emp.office?.name || emp.location),
@@ -1742,13 +1749,15 @@ class PayrollLedgerService {
       gender: emp.gender || 'All',
       pf_applicable: structure?.pf_applicable ?? emp.pf_applicable,
       pf_ceiling: structure?.pf_ceiling ?? emp.pf_ceiling,
+      pf_wage_limit: structure?.pf_wage_limit,
       pf_contribution_mode: structure?.pf_contribution_mode || emp.pf_contribution_mode,
-      pf_employee_rate: structure?.pf_employee_rate ?? 0.12,
-      pf_employer_rate: structure?.pf_employer_rate ?? 0.12,
+      pf_employee_rate: structure?.pf_employee_rate ?? activeRule?.pf_employee_rate ?? 0.12,
+      pf_employer_rate: structure?.pf_employer_rate ?? activeRule?.pf_employer_rate ?? 0.13,
       esic_applicable: structure?.esic_applicable ?? emp.esic_applicable,
+      esic_wage_limit: structure?.esic_wage_limit,
       esic_contribution_mode: structure?.esic_contribution_mode || emp.esic_contribution_mode,
-      esic_employee_rate: structure?.esic_employee_rate ?? 0.0075,
-      esic_employer_rate: structure?.esic_employer_rate ?? 0.0325,
+      esic_employee_rate: structure?.esic_employee_rate ?? activeRule?.esic_employee_rate ?? 0.0075,
+      esic_employer_rate: structure?.esic_employer_rate ?? activeRule?.esic_employer_rate ?? 0.0325,
       pt_applicable: structure?.pt_applicable !== false,
       hra_applicable: structure ? structure.hra_applicable : (emp.hra_applicable !== false),
       absent_days: entry.absent_days,
@@ -1766,7 +1775,7 @@ class PayrollLedgerService {
       performance_allowance: structure?.performance_allowance || emp.performance_allowance || 0,
     };
 
-    const fallbackCalc = this._calculateRow(row, dynamicDays, slabs);
+    const fallbackCalc = this._calculateRow(row, dynamicDays, slabs, activeRule);
     const calc = calculatedRow || fallbackCalc;
 
     const musterDays = Number(entry.total_muster_days) || Number(calculatedRow?.totalMusterDays) || 30;
@@ -1992,6 +2001,12 @@ class PayrollLedgerService {
       let peakStaffCount = 0;
       let totalDaysInYearWorking = 0;
 
+      const payrollRuleService = require('./payroll_rule.service');
+      const [ptSlabsYear, activeRuleYear] = await Promise.all([
+        getPTSlabs(),
+        payrollRuleService.getActiveRuleConfig(),
+      ]);
+
       const monthlySummaries = await Promise.all(cycles.map(async (cycle) => {
         const mIndex = cycle.month_index;
         const { workingDays: dynamicDays } = await this._getDynamicDaysInMonth(mIndex + 1, targetYear);
@@ -2013,12 +2028,31 @@ class PayrollLedgerService {
             ...emp.toJSON(),
             ...entry.toJSON(),
             fixed_gross: activeStructure?.fixed_gross || emp.fixed_gross,
+            basic_salary: activeStructure?.basic_salary || emp.basic_salary,
+            basic_pct: activeStructure?.basic_pct,
+            hra: activeStructure?.hra,
+            hra_pct: activeStructure?.hra_pct,
+            is_metro: activeStructure?.is_metro ?? emp.office?.is_metro,
+            state: activeStructure?.state || emp.office?.state || emp.office?.city || emp.location,
+            gender: emp.gender,
             pf_applicable: activeStructure ? activeStructure.pf_applicable : emp.pf_applicable,
             pf_ceiling: activeStructure ? activeStructure.pf_ceiling : emp.pf_ceiling,
+            pf_wage_limit: activeStructure?.pf_wage_limit,
+            pf_contribution_mode: activeStructure?.pf_contribution_mode || emp.pf_contribution_mode,
+            pf_employee_rate: activeStructure?.pf_employee_rate,
+            pf_employer_rate: activeStructure?.pf_employer_rate,
             esic_applicable: activeStructure ? activeStructure.esic_applicable : emp.esic_applicable,
+            esic_wage_limit: activeStructure?.esic_wage_limit,
+            esic_contribution_mode: activeStructure?.esic_contribution_mode || emp.esic_contribution_mode,
+            esic_employee_rate: activeStructure?.esic_employee_rate,
+            esic_employer_rate: activeStructure?.esic_employer_rate,
             pt_applicable: ptApplicable,
             hra_applicable: activeStructure ? activeStructure.hra_applicable : (emp.hra_applicable !== false),
-          }, dynamicDays);
+            conveyance: activeStructure?.conveyance || 0,
+            medical_allowance: activeStructure?.medical_allowance || 0,
+            special_allowance: activeStructure?.special_allowance || 0,
+            performance_allowance: activeStructure?.performance_allowance || emp.performance_allowance || 0,
+          }, dynamicDays, ptSlabsYear, activeRuleYear);
 
           mGross += calc.proratedGross;
           mNet += calc.net;
@@ -2056,8 +2090,39 @@ class PayrollLedgerService {
       let currentMonthlyCTC = 0;
       filteredActive.forEach(emp => {
         const str = this._getActiveStructure(emp);
-        const gross = Number(str?.fixed_gross || emp.fixed_gross || 0);
-        currentMonthlyCTC += (gross * 1.15);
+        if (str?.annual_ctc && Number(str.annual_ctc) > 0) {
+          currentMonthlyCTC += Number(str.annual_ctc) / 12;
+        } else {
+          const calc = this._calculateRow({
+            ...emp.toJSON(),
+            fixed_gross: str?.fixed_gross || emp.fixed_gross || 0,
+            basic_salary: str?.basic_salary || emp.basic_salary,
+            basic_pct: str?.basic_pct,
+            hra: str?.hra,
+            hra_pct: str?.hra_pct,
+            is_metro: str?.is_metro ?? emp.office?.is_metro,
+            state: str?.state || emp.office?.state || emp.office?.city || emp.location,
+            gender: emp.gender,
+            pf_applicable: str ? str.pf_applicable : emp.pf_applicable,
+            pf_ceiling: str ? str.pf_ceiling : emp.pf_ceiling,
+            pf_wage_limit: str?.pf_wage_limit,
+            pf_contribution_mode: str?.pf_contribution_mode || emp.pf_contribution_mode,
+            pf_employee_rate: str?.pf_employee_rate,
+            pf_employer_rate: str?.pf_employer_rate,
+            esic_applicable: str ? str.esic_applicable : emp.esic_applicable,
+            esic_wage_limit: str?.esic_wage_limit,
+            esic_contribution_mode: str?.esic_contribution_mode || emp.esic_contribution_mode,
+            esic_employee_rate: str?.esic_employee_rate,
+            esic_employer_rate: str?.esic_employer_rate,
+            pt_applicable: str ? (str.pt_applicable !== false) : true,
+            hra_applicable: str ? str.hra_applicable : (emp.hra_applicable !== false),
+            conveyance: str?.conveyance || 0,
+            medical_allowance: str?.medical_allowance || 0,
+            special_allowance: str?.special_allowance || 0,
+            performance_allowance: str?.performance_allowance || emp.performance_allowance || 0,
+          }, 26, ptSlabsYear, activeRuleYear);
+          currentMonthlyCTC += calc.totalMonthlyCTC;
+        }
       });
       const currentDailyCost = Math.round(currentMonthlyCTC / 26);
 
@@ -2180,9 +2245,24 @@ class PayrollLedgerService {
           ...entry.toJSON(),
           loan_deduction: loanDeduction,
           fixed_gross: activeStructure?.fixed_gross || emp.fixed_gross,
+          basic_salary: activeStructure?.basic_salary || emp.basic_salary,
+          basic_pct: activeStructure?.basic_pct,
+          hra: activeStructure?.hra,
+          hra_pct: activeStructure?.hra_pct,
+          is_metro: activeStructure?.is_metro ?? emp.office?.is_metro,
+          state: activeStructure?.state || emp.office?.state || emp.office?.city || emp.location,
+          gender: emp.gender,
           pf_applicable: activeStructure ? activeStructure.pf_applicable : emp.pf_applicable,
           pf_ceiling: activeStructure ? activeStructure.pf_ceiling : emp.pf_ceiling,
+          pf_wage_limit: activeStructure?.pf_wage_limit,
+          pf_contribution_mode: activeStructure?.pf_contribution_mode || emp.pf_contribution_mode,
+          pf_employee_rate: activeStructure?.pf_employee_rate,
+          pf_employer_rate: activeStructure?.pf_employer_rate,
           esic_applicable: activeStructure ? activeStructure.esic_applicable : emp.esic_applicable,
+          esic_wage_limit: activeStructure?.esic_wage_limit,
+          esic_contribution_mode: activeStructure?.esic_contribution_mode || emp.esic_contribution_mode,
+          esic_employee_rate: activeStructure?.esic_employee_rate,
+          esic_employer_rate: activeStructure?.esic_employer_rate,
           pt_applicable: ptApplicable,
           hra_applicable: activeStructure ? activeStructure.hra_applicable : (emp.hra_applicable !== false),
           conveyance: activeStructure?.conveyance || 0,
@@ -2196,12 +2276,12 @@ class PayrollLedgerService {
         const calcTillToday = this._calculateRow({
           ...baseData,
           _elapsedDays: elapsedWorkingDays,
-        }, dynamicDays, ptSlabs);
+        }, dynamicDays, ptSlabs, activeRule);
 
         const calcProjected = this._calculateRow({
           ...baseData,
           _elapsedDays: dynamicDays,
-        }, dynamicDays, ptSlabs);
+        }, dynamicDays, ptSlabs, activeRule);
 
         const projectedMonthlyCTC = calcProjected.totalMonthlyCTC;
         const dailyCost = Math.round(projectedMonthlyCTC / dynamicDays);

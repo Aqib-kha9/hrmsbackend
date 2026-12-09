@@ -533,9 +533,24 @@ class SalaryStructureController {
       const bcrypt = require('bcryptjs');
       const defaultPassword = await bcrypt.hash('Password@123', 10);
 
-      // Default role
+      // Default role & active global payroll rules
       const { Role } = require('../models');
+      const payrollRuleService = require('../services/payroll_rule.service');
+      const { isMetroLocation } = require('../utils/statutory.util');
       const employeeRole = await Role.findOne({ where: { name: 'EMPLOYEE' }, transaction: t });
+      const activeRule = await payrollRuleService.getActiveRuleConfig().catch(() => null);
+      const rBasicPct = Number(activeRule?.basic_pct ?? 0.50);
+      const rHraMetro = Number(activeRule?.hra_metro_pct ?? 0.50);
+      const rHraNonMetro = Number(activeRule?.hra_non_metro_pct ?? 0.40);
+      const rPfEe = Number(activeRule?.pf_employee_rate ?? 0.12);
+      const rPfEr = Number(activeRule?.pf_employer_rate ?? 0.13);
+      const rPfCap = Number(activeRule?.pf_wage_ceiling ?? 15000);
+      const rEsicEe = Number(activeRule?.esic_employee_rate ?? 0.0075);
+      const rEsicEr = Number(activeRule?.esic_employer_rate ?? 0.0325);
+      const rEsicCap = Number(activeRule?.esic_wage_ceiling ?? 21000);
+      const rGratRate = Number(activeRule?.gratuity_rate ?? 0.0481);
+      const rBonusRate = Number(activeRule?.bonus_rate ?? 0.0833);
+      const rRuleVersion = Number(activeRule?.version ?? 1);
 
       let importedCount = 0;
       let matchedCount = 0;
@@ -560,11 +575,14 @@ class SalaryStructureController {
         const monthlySpecial = Number(row['BL']) || 0;
         const pfApplicable = String(row['Q']).trim().toLowerCase() === 'yes';
         const esicApplicable = String(row['V']).trim().toLowerCase() === 'yes';
-        const esicBase = String(row['W']).trim().toLowerCase() === 'gross' ? 'Gross' : 'Basic';
+        const defaultEsicBase = activeRule?.esic_calc_base_default || activeRule?.esic_calc_base || 'Gross';
+        const rawEsicBase = String(row['W'] || '').trim().toLowerCase();
+        const esicBase = rawEsicBase === 'gross' ? 'Gross' : (rawEsicBase === 'basic' ? 'Basic' : defaultEsicBase);
         const bonusApplicable = String(row['T']).trim().toLowerCase() === 'yes';
         const ptMonthly = Number(row['BP']) || Number(row['AA']) || 0;
         const netTakeHome = Number(row['BV']) || Number(row['BA']) / 12 || 0;
         const currentTakeHome = Number(row['CD']) || 0;
+        const rowIsMetro = isMetroLocation(`${locationName} ${state}`);
 
         // 1. Find or create Company
         let [company] = await Company.findOrCreate({
@@ -595,6 +613,7 @@ class SalaryStructureController {
               code: `LOC-${company.id}-${cleanLoc}-${codeSuffix}`,
               city: locationName,
               state: state === 'MP' ? 'Madhya Pradesh' : state,
+              is_metro: rowIsMetro,
               latitude: 22.7196,
               longitude: 75.8577,
               radius_meters: 500,
@@ -641,7 +660,14 @@ class SalaryStructureController {
               basic_salary: monthlyBasic,
               annual_ctc: annualCTC,
               pf_applicable: pfApplicable,
+              pf_ceiling: Number(row['R']) > 0 ? true : (activeRule?.pf_enforce_ceiling_default !== false),
+              pf_employee_rate: Number(row['P']) || rPfEe,
+              pf_employer_rate: Number(row['O']) || rPfEr,
               esic_applicable: esicApplicable,
+              esic_employee_rate: Number(row['Y']) || rEsicEe,
+              esic_employer_rate: Number(row['X']) || rEsicEr,
+              hra_applicable: true,
+              pt_applicable: true,
             },
             { transaction: t }
           );
@@ -655,6 +681,11 @@ class SalaryStructureController {
               company_name: company.name,
               office_id: office.id,
               location: locationName,
+              fixed_gross: monthlyGross || employee.fixed_gross,
+              basic_salary: monthlyBasic || employee.basic_salary,
+              annual_ctc: annualCTC || employee.annual_ctc,
+              pf_applicable: pfApplicable,
+              esic_applicable: esicApplicable,
             },
             { transaction: t }
           );
@@ -670,20 +701,31 @@ class SalaryStructureController {
           employee_id: employee.id,
           calculation_basis: basis,
           state,
+          is_metro: office?.is_metro ?? rowIsMetro,
           wages_category: wagesCategory,
           minimum_wage: minWage,
-          basic_pct: Number(row['M']) || 0.50,
-          hra_pct: Number(row['N']) || 0.40,
+          basic_pct: Number(row['M']) || rBasicPct,
+          hra_pct: Number(row['N']) || (rowIsMetro ? rHraMetro : rHraNonMetro),
           annual_ctc: annualCTC,
           fixed_gross: monthlyGross,
           basic_salary: monthlyBasic,
           hra: monthlyHra,
           special_allowance: monthlySpecial,
           pf_applicable: pfApplicable,
-          pf_wage_limit: Number(row['R']) || 25000,
+          pf_wage_limit: Number(row['R']) || rPfCap,
+          pf_ceiling: Number(row['R']) > 0 ? true : (activeRule?.pf_enforce_ceiling_default !== false),
+          pf_employee_rate: Number(row['P']) || rPfEe,
+          pf_employer_rate: Number(row['O']) || rPfEr,
+          gratuity_pct: Number(row['S']) || rGratRate,
+          bonus_applicable: bonusApplicable,
+          bonus_pct: Number(row['U']) || rBonusRate,
           esic_applicable: esicApplicable,
           esic_calc_base: esicBase,
-          esic_wage_limit: Number(row['Z']) || 21000,
+          esic_wage_limit: Number(row['Z']) || rEsicCap,
+          esic_employee_rate: Number(row['Y']) || rEsicEe,
+          esic_employer_rate: Number(row['X']) || rEsicEr,
+          sync_with_global_rules: true,
+          rule_config_version: rRuleVersion,
           gratuity_applicable: true,
           gratuity_amount: Number(row['AJ']) || 0,
           bonus_applicable: bonusApplicable,
@@ -1008,11 +1050,26 @@ class SalaryStructureController {
       // 2. Populate Sheet 2: CTC_Calculator
       if (wb.Sheets['CTC_Calculator']) {
         const calcWs = wb.Sheets['CTC_Calculator'];
+        const calcActiveRule = await require('../services/payroll_rule.service').getActiveRuleConfig().catch(() => null);
+        const { isMetroLocation: isMetroExport } = require('../utils/statutory.util');
         employees.forEach((emp, idx) => {
           const r = idx + 4;
           const struct = this._pickActiveStructure(emp);
           const fixedGross = Number(struct?.fixed_gross || emp.fixed_gross || 0);
           const annualAmount = fixedGross * 12;
+          const rowIsMetro = Boolean(struct?.is_metro ?? emp.office?.is_metro ?? isMetroExport(emp.office?.city || emp.office?.state || emp.location || ''));
+          const expBasicPct = Number(struct?.basic_pct ?? calcActiveRule?.basic_pct ?? 0.50);
+          const expHraPct = Number(struct?.hra_pct ?? (rowIsMetro ? (calcActiveRule?.hra_metro_pct ?? 0.50) : (calcActiveRule?.hra_non_metro_pct ?? 0.40)));
+          const expPfEr = Number(struct?.pf_employer_rate ?? calcActiveRule?.pf_employer_rate ?? 0.13);
+          const expPfEe = Number(struct?.pf_employee_rate ?? calcActiveRule?.pf_employee_rate ?? 0.12);
+          const expPfCap = Number(struct?.pf_wage_limit ?? calcActiveRule?.pf_wage_ceiling ?? 15000);
+          const expGrat = Number(struct?.gratuity_pct ?? calcActiveRule?.gratuity_rate ?? 0.0481);
+          const expBonusApp = (struct ? struct.bonus_applicable !== false : (calcActiveRule?.bonus_enabled_default !== false)) ? 'Yes' : 'No';
+          const expBonusPct = Number(struct?.bonus_pct ?? calcActiveRule?.bonus_rate ?? 0.0833);
+          const expEsicBase = String(struct?.esic_calc_base || calcActiveRule?.esic_calc_base_default || calcActiveRule?.esic_calc_base || 'Gross');
+          const expEsicEr = Number(struct?.esic_employer_rate ?? calcActiveRule?.esic_employer_rate ?? 0.0325);
+          const expEsicEe = Number(struct?.esic_employee_rate ?? calcActiveRule?.esic_employee_rate ?? 0.0075);
+          const expEsicCap = Number(struct?.esic_wage_limit ?? calcActiveRule?.esic_wage_ceiling ?? 21000);
 
           calcWs[`A${r}`] = { t: 'n', v: idx + 1 };
           calcWs[`B${r}`] = { t: 's', v: String(emp.emp_code || '') };
@@ -1026,20 +1083,20 @@ class SalaryStructureController {
           calcWs[`J${r}`] = { t: 's', v: 'CTC' };
           calcWs[`K${r}`] = { t: 'n', v: annualAmount };
           calcWs[`L${r}`] = { t: 'n', f: `IF($K${r}="","",$K${r}/12)` };
-          calcWs[`M${r}`] = { t: 'n', v: 0.50 };
-          calcWs[`N${r}`] = { t: 'n', v: 0.40 };
-          calcWs[`O${r}`] = { t: 'n', v: 0.13 };
-          calcWs[`P${r}`] = { t: 'n', v: 0.12 };
+          calcWs[`M${r}`] = { t: 'n', v: expBasicPct };
+          calcWs[`N${r}`] = { t: 'n', v: expHraPct };
+          calcWs[`O${r}`] = { t: 'n', v: expPfEr };
+          calcWs[`P${r}`] = { t: 'n', v: expPfEe };
           calcWs[`Q${r}`] = { t: 's', v: (struct ? struct.pf_applicable : emp.pf_applicable) ? 'Yes' : 'No' };
-          calcWs[`R${r}`] = { t: 'n', v: 25000 };
-          calcWs[`S${r}`] = { t: 'n', v: 0.0481 };
-          calcWs[`T${r}`] = { t: 's', v: 'Yes' };
-          calcWs[`U${r}`] = { t: 'n', v: 0.0833 };
+          calcWs[`R${r}`] = { t: 'n', v: expPfCap };
+          calcWs[`S${r}`] = { t: 'n', v: expGrat };
+          calcWs[`T${r}`] = { t: 's', v: expBonusApp };
+          calcWs[`U${r}`] = { t: 'n', v: expBonusPct };
           calcWs[`V${r}`] = { t: 's', v: (struct ? struct.esic_applicable : emp.esic_applicable) ? 'Yes' : 'No' };
-          calcWs[`W${r}`] = { t: 's', v: 'Basic' };
-          calcWs[`X${r}`] = { t: 'n', v: 0.0325 };
-          calcWs[`Y${r}`] = { t: 'n', v: 0.0075 };
-          calcWs[`Z${r}`] = { t: 'n', v: 21000 };
+          calcWs[`W${r}`] = { t: 's', v: expEsicBase };
+          calcWs[`X${r}`] = { t: 'n', v: expEsicEr };
+          calcWs[`Y${r}`] = { t: 'n', v: expEsicEe };
+          calcWs[`Z${r}`] = { t: 'n', v: expEsicCap };
           calcWs[`AA${r}`] = { t: 'n', f: `CC${r}` };
           calcWs[`AB${r}`] = { t: 'n', v: 0 };
           calcWs[`AC${r}`] = { t: 'n', v: 0 };
@@ -1050,8 +1107,8 @@ class SalaryStructureController {
           calcWs[`AH${r}`] = { t: 'n', f: `IF(OR($J${r}="",$K${r}=""),"",Solver!$F${r}*$O${r})` };
           calcWs[`AI${r}`] = { t: 'n', f: `IF(OR($J${r}="",$K${r}=""),"",Solver!$G${r}*$X${r})` };
           calcWs[`AJ${r}`] = { t: 'n', f: `IF(OR($J${r}="",$K${r}=""),"",$AN${r}*$S${r})` };
-          calcWs[`AK${r}`] = { t: 'n', f: `IF(OR($J${r}="",$K${r}=""),"",IF($AN${r}/12>21000,0,MAX(7000,$I${r})*12*Solver!$C${r}))` };
-          calcWs[`AL${r}`] = { t: 'n', f: `IF(OR($J${r}="",$K${r}=""),"",IF($AN${r}/12>21000,$AN${r}*Solver!$C${r},0))` };
+          calcWs[`AK${r}`] = { t: 'n', f: `IF(OR($J${r}="",$K${r}=""),"",IF($AN${r}/12>$Z${r},0,MAX(7000,$I${r})*12*Solver!$C${r}))` };
+          calcWs[`AL${r}`] = { t: 'n', f: `IF(OR($J${r}="",$K${r}=""),"",IF($AN${r}/12>$Z${r},$AN${r}*Solver!$C${r},0))` };
           calcWs[`AM${r}`] = { t: 'n', f: `IF(OR($J${r}="",$K${r}=""),"",$AG${r}-$AH${r}-$AI${r}-$AJ${r}-$AK${r}-$AL${r})` };
           calcWs[`AN${r}`] = { t: 'n', f: `IF(OR($J${r}="",$K${r}=""),"",MAX($AG${r}*$M${r},$I${r}*12))` };
           calcWs[`AO${r}`] = { t: 'n', f: `IF(OR($J${r}="",$K${r}=""),"",MAX(0,MIN($AN${r}*$N${r},ROUND($AM${r}-$AN${r},2))))` };
