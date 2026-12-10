@@ -797,6 +797,7 @@ class AuthService {
         latitude: employee.office.latitude,
         longitude: employee.office.longitude,
         radius_meters: employee.office.radius_meters,
+        is_active: employee.office.is_active !== false,
       } : null,
       // All active offices for the company — used by the mobile app to
       // validate geo-fence against every office location so employees can

@@ -248,9 +248,6 @@ class AttendanceService {
     if (employee.is_attendance_allowed === false) {
       throw new AppError('Attendance recording is currently disabled for your account by administration. Please contact your HR manager.', 403);
     }
-    if (employee.is_attendance_allowed === false) {
-      throw new AppError('Attendance recording is currently disabled for your account by administration. Please contact your HR manager.', 403);
-    }
 
     const isOutdoor = Boolean(
       outdoorData.is_outdoor ||
@@ -258,54 +255,14 @@ class AttendanceService {
       outdoorData.check_in_method === 'outdoor'
     );
 
-    // Get all active offices for this company
-    const offices = await Office.findAll({
-      where: { company_id: employee.company_id, is_active: true }
-    });
-
-    let matchingOffice = null;
-    let distance = 0;
-
+    const { matchingOffice, distance } = await this._resolveGeofenceOffice(
+      employee,
+      latitude,
+      longitude,
+      isOutdoor
+    );
     if (isOutdoor) {
-      matchingOffice = offices.find(o => o.id === employee.office_id) || offices[0] || null;
-      distance = 0;
       logger.info(`[OUTDOOR PUNCH-IN] Employee ${employee.emp_code} (${employeeId}) marked outdoor attendance.`);
-    } else {
-      let minDistance = null;
-      let primaryDistance = null;
-
-      for (const office of offices) {
-        const dist = this._calculateDistance(
-          latitude, longitude,
-          office.latitude, office.longitude
-        );
-
-        if (employee.office_id === office.id) {
-          primaryDistance = dist;
-          if (dist <= office.radius_meters) {
-            matchingOffice = office;
-            minDistance = dist;
-            break;
-          }
-        }
-
-        if (dist <= office.radius_meters) {
-          if (matchingOffice === null || dist < minDistance) {
-            matchingOffice = office;
-            minDistance = dist;
-          }
-        }
-      }
-
-      if (!matchingOffice) {
-        const primaryLocName = employee.office?.name || 'Primary Office';
-        const detailMsg = primaryDistance !== null 
-          ? `outside ${primaryLocName} by ${Math.round(primaryDistance - (employee.office?.radius_meters || 200))}m`
-          : 'outside any company office geofence';
-        throw new AppError(`You are outside all registered office perimeters (${detailMsg}).`, 403);
-      }
-
-      distance = minDistance;
     }
 
     // Determine status and late arrival using shift_start_time (default 10:00 AM = 600 mins)
@@ -448,53 +405,12 @@ class AttendanceService {
       outdoorData.check_in_method === 'outdoor'
     );
 
-    const offices = await Office.findAll({
-      where: { company_id: employee.company_id, is_active: true }
-    });
-
-    let matchingOffice = null;
-    let distance = 0;
-
-    if (isOutdoor) {
-      matchingOffice = offices.find(o => o.id === employee.office_id) || offices[0] || null;
-      distance = 0;
-    } else {
-      let minDistance = null;
-      let primaryDistance = null;
-
-      for (const office of offices) {
-        const dist = this._calculateDistance(
-          latitude, longitude,
-          office.latitude, office.longitude
-        );
-
-        if (employee.office_id === office.id) {
-          primaryDistance = dist;
-          if (dist <= office.radius_meters) {
-            matchingOffice = office;
-            minDistance = dist;
-            break;
-          }
-        }
-
-        if (dist <= office.radius_meters) {
-          if (matchingOffice === null || dist < minDistance) {
-            matchingOffice = office;
-            minDistance = dist;
-          }
-        }
-      }
-
-      if (!matchingOffice) {
-        const primaryLocName = employee.office?.name || 'Primary Office';
-        const detailMsg = primaryDistance !== null 
-          ? `outside ${primaryLocName} by ${Math.round(primaryDistance - (employee.office?.radius_meters || 200))}m`
-          : 'outside any company office geofence';
-        throw new AppError(`You are outside all registered office perimeters (${detailMsg}).`, 403);
-      }
-
-      distance = minDistance;
-    }
+    const { matchingOffice, distance } = await this._resolveGeofenceOffice(
+      employee,
+      latitude,
+      longitude,
+      isOutdoor
+    );
 
     let checkInTime = null;
     if (typeof record.check_in_time === 'string') {
@@ -1874,6 +1790,114 @@ class AttendanceService {
       half_day_late_minutes: emp.half_day_late_minutes,
       weekly_shift_schedule: emp.weekly_shift_schedule,
     };
+  }
+
+  /**
+   * Resolve the matching active office for geo-fenced punch-in and punch-out.
+   * Uses all active offices across the group (matching auth.service.js getMe)
+   * so cross-company employee/office assignments and universal branch punches
+   * validate identically to the mobile app.
+   */
+  async _resolveGeofenceOffice(employee, latitude, longitude, isOutdoor = false) {
+    const activeOffices = await Office.findAll({
+      where: { is_active: true },
+    });
+
+    if (isOutdoor) {
+      const matchingOffice =
+        activeOffices.find((o) => Number(o.id) === Number(employee.office_id)) ||
+        employee.office ||
+        activeOffices.find((o) => Number(o.company_id) === Number(employee.company_id)) ||
+        activeOffices[0] ||
+        null;
+      return { matchingOffice, distance: 0 };
+    }
+
+    const lat = Number(latitude);
+    const lon = Number(longitude);
+    const primaryOfficeId = employee.office_id != null ? Number(employee.office_id) : null;
+    const empCompanyId = employee.company_id != null ? Number(employee.company_id) : null;
+
+    let matchingOffice = null;
+    let minValidDistance = null;
+    let matchedSameCompany = false;
+
+    let primaryDistance = null;
+    let primaryRadius = 200;
+    let nearestActiveOffice = null;
+    let nearestActiveDistance = null;
+
+    for (const office of activeOffices) {
+      const officeLat = Number(office.latitude);
+      const officeLon = Number(office.longitude);
+      if (!Number.isFinite(officeLat) || !Number.isFinite(officeLon)) {
+        continue;
+      }
+
+      const radius = Number.isFinite(Number(office.radius_meters)) && Number(office.radius_meters) > 0
+        ? Number(office.radius_meters)
+        : 200;
+      const dist = this._calculateDistance(lat, lon, officeLat, officeLon);
+      if (!Number.isFinite(dist)) {
+        continue;
+      }
+
+      if (nearestActiveDistance === null || dist < nearestActiveDistance) {
+        nearestActiveDistance = dist;
+        nearestActiveOffice = office;
+      }
+
+      const officeId = Number(office.id);
+      if (primaryOfficeId !== null && officeId === primaryOfficeId) {
+        primaryDistance = dist;
+        primaryRadius = radius;
+        if (dist <= radius) {
+          return { matchingOffice: office, distance: dist };
+        }
+      }
+
+      if (dist <= radius) {
+        const sameCompany = empCompanyId !== null && Number(office.company_id) === empCompanyId;
+        if (
+          matchingOffice === null ||
+          dist < minValidDistance - 1e-6 ||
+          (Math.abs(dist - minValidDistance) <= 1e-6 && sameCompany && !matchedSameCompany)
+        ) {
+          matchingOffice = office;
+          minValidDistance = dist;
+          matchedSameCompany = sameCompany;
+        }
+      }
+    }
+
+    if (matchingOffice) {
+      return { matchingOffice, distance: minValidDistance };
+    }
+
+    if (employee.office && employee.office.is_active === false) {
+      const inactiveLat = Number(employee.office.latitude);
+      const inactiveLon = Number(employee.office.longitude);
+      const inactiveRadius = Number.isFinite(Number(employee.office.radius_meters)) && Number(employee.office.radius_meters) > 0
+        ? Number(employee.office.radius_meters)
+        : 200;
+      if (Number.isFinite(inactiveLat) && Number.isFinite(inactiveLon)) {
+        const inactiveDist = this._calculateDistance(lat, lon, inactiveLat, inactiveLon);
+        if (Number.isFinite(inactiveDist) && inactiveDist <= inactiveRadius) {
+          throw new AppError(
+            `Your assigned office location (${employee.office.name}) is currently inactive for attendance. Please contact HR administration.`,
+            403
+          );
+        }
+      }
+    }
+
+    const primaryLocName = employee.office?.name || 'Primary Office';
+    const detailMsg = primaryDistance !== null
+      ? `outside ${primaryLocName} by ${Math.round(primaryDistance - primaryRadius)}m`
+      : nearestActiveOffice
+        ? `nearest active location ${nearestActiveOffice.name} is ${Math.round(nearestActiveDistance)}m away, allowed ${Math.round(Number(nearestActiveOffice.radius_meters) || 200)}m`
+        : 'no active office locations configured';
+    throw new AppError(`You are outside all registered office perimeters (${detailMsg}).`, 403);
   }
 
   // Private: Calculate distance between two coordinates (Haversine formula)
