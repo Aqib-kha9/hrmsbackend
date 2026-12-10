@@ -1805,9 +1805,11 @@ class AttendanceService {
 
     if (isOutdoor) {
       const matchingOffice =
-        activeOffices.find((o) => Number(o.id) === Number(employee.office_id)) ||
+        (employee.office_id != null &&
+          activeOffices.find((o) => Number(o.id) === Number(employee.office_id))) ||
         employee.office ||
-        activeOffices.find((o) => Number(o.company_id) === Number(employee.company_id)) ||
+        (employee.company_id != null &&
+          activeOffices.find((o) => o.company_id != null && Number(o.company_id) === Number(employee.company_id))) ||
         activeOffices[0] ||
         null;
       return { matchingOffice, distance: 0 };
@@ -1857,7 +1859,7 @@ class AttendanceService {
       }
 
       if (dist <= radius) {
-        const sameCompany = empCompanyId !== null && Number(office.company_id) === empCompanyId;
+        const sameCompany = empCompanyId !== null && office.company_id != null && Number(office.company_id) === empCompanyId;
         if (
           matchingOffice === null ||
           dist < minValidDistance - 1e-6 ||
@@ -1874,7 +1876,7 @@ class AttendanceService {
       return { matchingOffice, distance: minValidDistance };
     }
 
-    if (employee.office && employee.office.is_active === false) {
+    if (employee.office && (employee.office.is_active === false || employee.office.is_active === 0)) {
       const inactiveLat = Number(employee.office.latitude);
       const inactiveLon = Number(employee.office.longitude);
       const inactiveRadius = Number.isFinite(Number(employee.office.radius_meters)) && Number(employee.office.radius_meters) > 0
@@ -1908,7 +1910,8 @@ class AttendanceService {
     const a = Math.sin(dLat / 2) * Math.sin(dLat / 2) +
       Math.cos(this._toRad(lat1)) * Math.cos(this._toRad(lat2)) *
       Math.sin(dLon / 2) * Math.sin(dLon / 2);
-    const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+    const clampedA = Math.min(1, Math.max(0, a));
+    const c = 2 * Math.atan2(Math.sqrt(clampedA), Math.sqrt(1 - clampedA));
     return R * c;
   }
 
